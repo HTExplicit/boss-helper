@@ -10,11 +10,18 @@ import {
   type DeliverySessionSnapshot,
 } from '@/domain/delivery'
 import {
+  clearReviewResolution,
+  effectiveFilterResult,
+  effectiveScreeningStatistics,
   isScreeningSnapshotCurrent,
+  resolveReview as resolveReviewDecision,
   screenAdvancedJobs,
   screenBasicJobs,
+  unresolvedReviewJobKeys,
   type AdvancedScreeningOptions,
   type FilterDecision,
+  type FilterResult,
+  type ReviewResolution,
   type ScreeningJob,
   type ScreeningJobDetails,
   type ScreeningSnapshot,
@@ -102,13 +109,32 @@ export class DeliveryRuntime {
   private screeningPersistence: Promise<void> = Promise.resolve()
   private sessionPersistence: Promise<void> = Promise.resolve()
 
-  readonly counts = computed(() => ({
-    passed: this.screening.value?.statistics.pass ?? 0,
-    excluded: this.screening.value?.statistics.exclude ?? 0,
-    screeningErrors: this.screening.value?.statistics.error ?? 0,
-    succeeded: this.sessionSnapshot.value?.successCount ?? 0,
-    failed: this.sessionSnapshot.value?.failureCount ?? 0,
-  }))
+  readonly screeningStale = computed(() => {
+    const snapshot = this.screening.value
+    return (
+      snapshot != null &&
+      !isScreeningSnapshotCurrent(
+        snapshot,
+        this.adapter.accountId(),
+        this.adapter.settingsStore.settings,
+        this.jobs(),
+      )
+    )
+  })
+
+  readonly counts = computed(() => {
+    const statistics = this.screening.value
+      ? effectiveScreeningStatistics(this.screening.value)
+      : { pass: 0, exclude: 0, review: 0, error: 0 }
+    return {
+      passed: statistics.pass,
+      excluded: statistics.exclude,
+      review: statistics.review,
+      screeningErrors: statistics.error,
+      succeeded: this.sessionSnapshot.value?.successCount ?? 0,
+      failed: this.sessionSnapshot.value?.failureCount ?? 0,
+    }
+  })
 
   readonly remainingDeliveryAllowance = computed(() =>
     Math.max(
@@ -121,10 +147,16 @@ export class DeliveryRuntime {
 
   readonly visibleJobs = computed(() => {
     const snapshot = this.screening.value
-    if (!snapshot || this.adapter.settingsStore.settings.filter.showExcluded) {
+    if (
+      !snapshot ||
+      snapshot.configurationErrors.length > 0 ||
+      this.adapter.settingsStore.settings.filter.showExcluded
+    ) {
       return this.adapter.jobs.value
     }
-    return this.adapter.jobs.value.filter((job) => snapshot.results[job.key] === 'pass')
+    return this.adapter.jobs.value.filter(
+      (job) => effectiveFilterResult(snapshot, job.key) === 'pass',
+    )
   })
 
   readonly canStartScreening = computed(
@@ -135,18 +167,15 @@ export class DeliveryRuntime {
 
   readonly canStartDelivery = computed(() => {
     const snapshot = this.screening.value
+    const statistics = snapshot ? effectiveScreeningStatistics(snapshot) : null
     return (
       snapshot != null &&
       snapshot.stage === 'advanced' &&
-      snapshot.statistics.pass > 0 &&
-      snapshot.statistics.error === 0 &&
+      statistics != null &&
+      statistics.pass > 0 &&
+      snapshot.configurationErrors.length === 0 &&
       this.remainingDeliveryAllowance.value > 0 &&
-      isScreeningSnapshotCurrent(
-        snapshot,
-        this.adapter.accountId(),
-        this.adapter.settingsStore.settings,
-        this.jobs(),
-      ) &&
+      !this.screeningStale.value &&
       this.phase.value === 'ready'
     )
   })
@@ -156,6 +185,10 @@ export class DeliveryRuntime {
       () => this.adapter.settingsStore.settings.revision,
       () => {
         if (!this.adapter.settingsStore.initialized.value) return
+        if (this.screening.value && Object.keys(this.screening.value.reviewOverrides).length > 0) {
+          this.screening.value.reviewOverrides = {}
+          void this.persistScreening()
+        }
         this.screeningOperationGeneration += 1
         if (this.phase.value === 'screening') {
           if (this.session) this.invalidateContinuation()
@@ -164,12 +197,31 @@ export class DeliveryRuntime {
         if (this.phase.value === 'delivering' || this.phase.value === 'countdown') {
           this.pauseForInvalidation()
         }
-        void this.refreshBasic().catch((error) => {
-          this.error.value = error instanceof Error ? error.message : String(error)
-          this.phase.value = 'error'
-        })
       },
     )
+  }
+
+  jobsForResult(result: FilterResult | 'all'): JobData[] {
+    const snapshot = this.screening.value
+    if (!snapshot || result === 'all') return this.adapter.jobs.value
+    return this.adapter.jobs.value.filter(
+      (job) => effectiveFilterResult(snapshot, job.key) === result,
+    )
+  }
+
+  async resolveReview(jobKey: string, resolution: ReviewResolution): Promise<void> {
+    const snapshot = this.screening.value
+    if (!snapshot) throw new Error('当前没有可复核的筛选结果')
+    if (this.screeningStale.value) throw new Error('筛选结果已失效，请重新筛选')
+    resolveReviewDecision(snapshot, jobKey, resolution)
+    await this.persistScreening()
+  }
+
+  async clearReview(jobKey: string): Promise<void> {
+    const snapshot = this.screening.value
+    if (!snapshot) return
+    clearReviewResolution(snapshot, jobKey)
+    await this.persistScreening()
   }
 
   decisionFor(jobKey: string): FilterDecision | null {
@@ -226,9 +278,9 @@ export class DeliveryRuntime {
     const operationGeneration = this.screeningOperationGeneration
     try {
       const advanced = await this.screenCurrentPage(operationGeneration)
-      this.phase.value = advanced.statistics.error > 0 ? 'error' : 'ready'
+      this.phase.value = advanced.configurationErrors.length > 0 ? 'error' : 'ready'
       this.error.value =
-        advanced.statistics.error > 0 ? '预筛选存在错误，请检查岗位原因和筛选配置' : null
+        advanced.configurationErrors.length > 0 ? '预筛选存在错误，请检查筛选配置' : null
     } catch (caught) {
       if (caught instanceof ScreeningInvalidatedError) {
         if (this.isCacheCleared()) return
@@ -350,6 +402,25 @@ export class DeliveryRuntime {
     this.syncSession()
   }
 
+  async continueAfterReview(): Promise<void> {
+    if (!this.session || !this.screening.value || this.phase.value !== 'reviewing') {
+      throw new Error('当前任务不在等待复核阶段')
+    }
+    if (!this.isSessionScreeningCurrent()) {
+      throw new Error('筛选结果已失效，请重新预筛选后开始新的投递任务')
+    }
+    if (this.hasUnresolvedReviews()) {
+      throw new Error('请先处理全部待复核岗位')
+    }
+
+    const added = this.session.continueWith(
+      this.screening.value,
+      this.remainingDeliveryAllowance.value,
+    )
+    this.syncSession({ deferCompletion: added === 0 && this.canContinueToNextPage() })
+    await this.runLoop()
+  }
+
   async clearCachedState(): Promise<void> {
     this.clearRequested = true
     this.continuationCancelled = true
@@ -368,6 +439,8 @@ export class DeliveryRuntime {
     await Promise.all([
       this.adapter.storage.remove(this.screeningKey()),
       this.adapter.storage.remove(this.sessionKey()),
+      this.adapter.storage.remove(this.legacyScreeningKey()),
+      this.adapter.storage.remove(this.legacySessionKey()),
     ])
   }
 
@@ -457,10 +530,16 @@ export class DeliveryRuntime {
   }
 
   private shouldDeferCompletion(): boolean {
-    return this.continuationInvalidated || this.canContinueToNextPage()
+    return (
+      this.continuationInvalidated || this.hasUnresolvedReviews() || this.canContinueToNextPage()
+    )
   }
 
-  private async continueToNextPage(): Promise<'continued' | 'finished' | 'error'> {
+  private hasUnresolvedReviews(): boolean {
+    return this.screening.value != null && unresolvedReviewJobKeys(this.screening.value).length > 0
+  }
+
+  private async continueToNextPage(): Promise<'continued' | 'reviewing' | 'finished' | 'error'> {
     if (this.continuationInvalidated) return this.failInvalidatedContinuation()
     if (!this.session || !this.canContinueToNextPage() || !this.adapter.loadNextPage) {
       return 'finished'
@@ -506,7 +585,7 @@ export class DeliveryRuntime {
         await this.finishClearingCachedState()
         return 'finished'
       }
-      if (advanced.statistics.error > 0) {
+      if (advanced.configurationErrors.length > 0) {
         this.phase.value = 'error'
         this.error.value = '下一页预筛选存在错误，任务已停止'
         return 'error'
@@ -515,6 +594,11 @@ export class DeliveryRuntime {
       if (added > 0) {
         this.syncSession()
         return 'continued'
+      }
+      if (this.hasUnresolvedReviews()) {
+        this.session.waitForReview()
+        this.syncSession()
+        return 'reviewing'
       }
     }
     return 'finished'
@@ -605,8 +689,14 @@ export class DeliveryRuntime {
         }
 
         if (!this.session || this.session.snapshot.phase !== 'completed') break
+        if (this.hasUnresolvedReviews()) {
+          this.session.waitForReview()
+          this.syncSession()
+          break
+        }
         const continuation = await this.continueToNextPage()
         if (continuation === 'continued') continue
+        if (continuation === 'reviewing') break
         if (continuation === 'finished') this.syncSession()
         break
       }
@@ -657,10 +747,18 @@ export class DeliveryRuntime {
   }
 
   private screeningKey(): string {
-    return `local:boss-helper:screening:v2:${this.adapter.accountId()}`
+    return `local:boss-helper:screening:v3:${this.adapter.accountId()}`
   }
 
   private sessionKey(): string {
+    return `local:boss-helper:delivery-session:v3:${this.adapter.accountId()}`
+  }
+
+  private legacyScreeningKey(): string {
+    return `local:boss-helper:screening:v2:${this.adapter.accountId()}`
+  }
+
+  private legacySessionKey(): string {
     return `local:boss-helper:delivery-session:v2:${this.adapter.accountId()}`
   }
 
@@ -697,6 +795,10 @@ export class DeliveryRuntime {
   }
 
   private async restore(): Promise<void> {
+    await Promise.all([
+      this.adapter.storage.remove(this.legacyScreeningKey()),
+      this.adapter.storage.remove(this.legacySessionKey()),
+    ])
     const jobs = this.jobs()
     const storedScreening = await this.adapter.storage.get<ScreeningSnapshot>(this.screeningKey())
     if (

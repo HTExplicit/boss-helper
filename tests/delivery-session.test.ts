@@ -8,7 +8,7 @@ import {
   restoreDeliverySession,
   type DeliverySessionSnapshot,
 } from '@/domain/delivery'
-import type { ScreeningSnapshot } from '@/domain/filtering'
+import { resolveReview, type ScreeningSnapshot } from '@/domain/filtering'
 import type { SettingsStorage } from '@/domain/settings'
 
 function screening(jobKeys: string[]): ScreeningSnapshot {
@@ -21,9 +21,29 @@ function screening(jobKeys: string[]): ScreeningSnapshot {
     createdAt: 1,
     decisions: Object.fromEntries(jobKeys.map((key) => [key, []])),
     results: Object.fromEntries(jobKeys.map((key) => [key, 'pass'])),
-    statistics: { pass: jobKeys.length, exclude: 0, error: 0 },
+    statistics: { pass: jobKeys.length, exclude: 0, review: 0, error: 0 },
     configurationErrors: [],
+    reviewOverrides: {},
+    primaryReasons: [],
   }
+}
+
+function screeningWithReview(): ScreeningSnapshot {
+  const snapshot = screening(['job-pass'])
+  snapshot.decisions['job-review'] = [
+    {
+      jobKey: 'job-review',
+      ruleId: 'salary',
+      ruleName: '薪资',
+      result: 'review',
+      reason: '薪资无法解析: 面议',
+      decidedAt: 1,
+    },
+  ]
+  snapshot.results['job-review'] = 'review'
+  snapshot.statistics.review = 1
+  snapshot.primaryReasons = [{ ruleId: 'salary', ruleName: '薪资', result: 'review', count: 1 }]
+  return snapshot
 }
 
 class MemoryStorage implements SettingsStorage {
@@ -92,6 +112,28 @@ describe('DeliverySession', () => {
     expect(session.snapshot.pauseReason).toContain(kind)
   })
 
+  it.each(['ordinary', 'quota', 'rate-limit', 'unknown'] as const)(
+    'pauses on terminal %s failure even at the current batch boundary',
+    (kind) => {
+      const session = DeliverySession.create(screening(['job-1']), 1)
+      session.requestConfirmation()
+      session.confirm(0)
+
+      session.recordFailure(kind, `failure: ${kind}`)
+
+      expect(session.snapshot).toMatchObject({
+        phase: 'paused',
+        currentIndex: 1,
+        currentJobKey: null,
+        failureCount: 1,
+      })
+      expect(session.snapshot.pauseReason).toContain(kind)
+
+      session.resume()
+      expect(session.snapshot.phase).toBe('completed')
+    },
+  )
+
   it('completes with exact progress and a safe zero total ratio', () => {
     const empty = DeliverySession.create(screening([]), 3)
     expect(empty.snapshot).toMatchObject({ phase: 'completed', processedCount: 0, progress: 0 })
@@ -110,6 +152,28 @@ describe('DeliverySession', () => {
 
     expect(session.snapshot.jobKeys).toEqual(['job-1', 'job-2'])
     expect(session.snapshot.currentJobKey).toBe('job-1')
+  })
+
+  it('waits for review and continues with jobs approved for the current batch', () => {
+    const snapshot = screeningWithReview()
+    const session = DeliverySession.create(snapshot, 3)
+    session.requestConfirmation()
+    session.confirm(0)
+    session.recordSuccess()
+
+    session.waitForReview()
+    expect(session.snapshot).toMatchObject({
+      phase: 'reviewing',
+      currentJobKey: null,
+      pauseReason: '当前页面存在待复核岗位',
+    })
+
+    resolveReview(snapshot, 'job-review', 'pass')
+    expect(session.continueWith(snapshot)).toBe(1)
+    expect(session.snapshot).toMatchObject({
+      phase: 'delivering',
+      currentJobKey: 'job-review',
+    })
   })
 })
 
@@ -143,6 +207,33 @@ describe('restoreDeliverySession', () => {
     const session = DeliverySession.restore(stored, 3)
     session.resume()
     expect(session.snapshot.phase).toBe('delivering')
+  })
+
+  it('keeps a review wait stable across refreshes', () => {
+    const stored: DeliverySessionSnapshot = {
+      sessionId: 'session-review',
+      screeningFingerprint: 'config:jobs',
+      phase: 'reviewing',
+      jobKeys: ['job-pass'],
+      currentIndex: 1,
+      currentJobKey: null,
+      successCount: 1,
+      failureCount: 0,
+      consecutiveFailures: 0,
+      processedCount: 1,
+      progress: 100,
+      countdownRemaining: 0,
+      pauseReason: '当前页面存在待复核岗位',
+      error: null,
+      createdAt: 1,
+      updatedAt: 2,
+    }
+
+    expect(restoreDeliverySession(stored)).toMatchObject({
+      phase: 'reviewing',
+      pauseReason: '当前页面存在待复核岗位',
+      currentJobKey: null,
+    })
   })
 })
 

@@ -336,7 +336,9 @@ export async function clearSettingsData(
       ? keys.filter(
           (key) =>
             key.startsWith('local:boss-helper:screening:v2:') ||
-            key.startsWith('local:boss-helper:delivery-session:v2:'),
+            key.startsWith('local:boss-helper:delivery-session:v2:') ||
+            key.startsWith('local:boss-helper:screening:v3:') ||
+            key.startsWith('local:boss-helper:delivery-session:v3:'),
         )
       : keys.filter(
           (key) =>

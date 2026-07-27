@@ -46,6 +46,7 @@ beforeAll(async () => {
       error: null,
     }),
     validationErrors: ref(['岗位名已启用，但关键词为空']),
+    operationalValidationErrors: ref(['每日投递上限必须在 1 到 150 之间']),
     exportSettings: vi.fn().mockReturnValue(createDefaultSettings()),
     importSettings: vi.fn(),
     resetSettings: vi.fn(),
@@ -93,9 +94,10 @@ describe('Settings V2 center', () => {
     const labels = (
       wrapper.getComponent(AccordionStub).props('items') as Array<{ label: string }>
     ).map((item) => item.label)
-    expect(labels).toEqual(['筛选', '投递', '消息', 'AI', '外观', '数据'])
+    expect(labels).toEqual(['投递', '消息', 'AI', '外观', '数据'])
     expect(wrapper.text()).toContain('保存中')
-    expect(wrapper.text()).toContain('岗位名已启用，但关键词为空')
+    expect(wrapper.text()).toContain('每日投递上限必须在 1 到 150 之间')
+    expect(wrapper.text()).not.toContain('岗位名已启用，但关键词为空')
     expect(wrapper.find('[data-testid="export-settings"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="clear-screening"]').exists()).toBe(true)
   })

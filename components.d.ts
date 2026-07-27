@@ -40,6 +40,7 @@ declare module 'vue' {
     Logs: typeof import('./src/components/Tabs/Logs.vue')['default']
     RangeRuleField: typeof import('./src/components/Settings/RangeRuleField.vue')['default']
     SalaryRange: typeof import('./src/components/Tabs/ConfigItem/Form/SalaryRange.vue')['default']
+    ScreeningRules: typeof import('./src/components/Tabs/ScreeningRules.vue')['default']
     Settings: typeof import('./src/components/Tabs/Settings.vue')['default']
     Statistics: typeof import('./src/components/Tabs/Statistics.vue')['default']
     Store: typeof import('./src/components/Menu/Store.vue')['default']
@@ -55,7 +56,6 @@ declare module 'vue' {
     UChatReasoning: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/ChatReasoning.vue')['default']
     UChatShimmer: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/ChatShimmer.vue')['default']
     UChatTool: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/ChatTool.vue')['default']
-    UCheckbox: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Checkbox.vue')['default']
     UChip: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Chip.vue')['default']
     UDropdownMenu: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/DropdownMenu.vue')['default']
     UFieldGroup: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/FieldGroup.vue')['default']
@@ -76,8 +76,8 @@ declare module 'vue' {
     UTable: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Table.vue')['default']
     UTabs: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Tabs.vue')['default']
     UTextarea: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Textarea.vue')['default']
-    UTooltip: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Tooltip.vue')['default']
     Version: typeof import('./src/components/Menu/Version.vue')['default']
+    Workbench: typeof import('./src/components/Tabs/Workbench.vue')['default']
   }
 }
 
@@ -111,6 +111,7 @@ declare global {
   const Logs: (typeof import('./src/components/Tabs/Logs.vue'))['default']
   const RangeRuleField: (typeof import('./src/components/Settings/RangeRuleField.vue'))['default']
   const SalaryRange: (typeof import('./src/components/Tabs/ConfigItem/Form/SalaryRange.vue'))['default']
+  const ScreeningRules: (typeof import('./src/components/Tabs/ScreeningRules.vue'))['default']
   const Settings: (typeof import('./src/components/Tabs/Settings.vue'))['default']
   const Statistics: (typeof import('./src/components/Tabs/Statistics.vue'))['default']
   const Store: (typeof import('./src/components/Menu/Store.vue'))['default']
@@ -126,7 +127,6 @@ declare global {
   const UChatReasoning: (typeof import('./node_modules/@nuxt/ui/dist/runtime/components/ChatReasoning.vue'))['default']
   const UChatShimmer: (typeof import('./node_modules/@nuxt/ui/dist/runtime/components/ChatShimmer.vue'))['default']
   const UChatTool: (typeof import('./node_modules/@nuxt/ui/dist/runtime/components/ChatTool.vue'))['default']
-  const UCheckbox: (typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Checkbox.vue'))['default']
   const UChip: (typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Chip.vue'))['default']
   const UDropdownMenu: (typeof import('./node_modules/@nuxt/ui/dist/runtime/components/DropdownMenu.vue'))['default']
   const UFieldGroup: (typeof import('./node_modules/@nuxt/ui/dist/runtime/components/FieldGroup.vue'))['default']
@@ -147,6 +147,6 @@ declare global {
   const UTable: (typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Table.vue'))['default']
   const UTabs: (typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Tabs.vue'))['default']
   const UTextarea: (typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Textarea.vue'))['default']
-  const UTooltip: (typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Tooltip.vue'))['default']
   const Version: (typeof import('./src/components/Menu/Version.vue'))['default']
+  const Workbench: (typeof import('./src/components/Tabs/Workbench.vue'))['default']
 }

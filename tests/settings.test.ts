@@ -161,6 +161,8 @@ describe('clearSettingsData', () => {
       SETTINGS_V2_KEY,
       'local:boss-helper:screening:v2:user-1',
       'local:boss-helper:delivery-session:v2:user-1',
+      'local:boss-helper:screening:v3:user-1',
+      'local:boss-helper:delivery-session:v3:user-1',
       'local:boss-helper:dedupe:company:v2',
       'local:boss-helper:dedupe:hr:v2',
       'local:web-geek-job-Today',
@@ -168,9 +170,11 @@ describe('clearSettingsData', () => {
     ]
     keys.forEach((key) => storage.data.set(key, { value: key }))
 
-    expect(await clearSettingsData(storage, 'screening')).toHaveLength(2)
+    expect(await clearSettingsData(storage, 'screening')).toHaveLength(4)
     expect(storage.data.has('local:boss-helper:screening:v2:user-1')).toBe(false)
     expect(storage.data.has('local:boss-helper:delivery-session:v2:user-1')).toBe(false)
+    expect(storage.data.has('local:boss-helper:screening:v3:user-1')).toBe(false)
+    expect(storage.data.has('local:boss-helper:delivery-session:v3:user-1')).toBe(false)
     expect(storage.data.has('local:boss-helper:dedupe:company:v2')).toBe(true)
 
     expect(await clearSettingsData(storage, 'dedupe')).toHaveLength(2)

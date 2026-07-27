@@ -4,6 +4,11 @@ import { computed, ref, watch } from 'vue'
 
 import JobCard from '@/components/JobCard.vue'
 import { useHelper } from '@/composables/useHelper'
+import type { JobData } from '@/composables/useHelper/type'
+
+const props = defineProps<{
+  jobs?: JobData[]
+}>()
 
 const jobSetRef = ref<Record<string, Element | ComponentPublicInstance | null>>({})
 const following = ref(true)
@@ -11,7 +16,7 @@ const following = ref(true)
 const cards = ref<HTMLDivElement>()
 const helper = useHelper()
 const visibleJobs = computed(
-  () => helper.deliveryRuntime?.visibleJobs.value ?? helper.jobList.value,
+  () => props.jobs ?? helper.deliveryRuntime?.visibleJobs.value ?? helper.jobList.value,
 )
 
 function onWheel(e: any) {

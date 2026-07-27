@@ -110,7 +110,8 @@ html.dark {
   --state-show: block;
 
   padding: 1.5rem;
-  border-radius: 16px;
+  border: 2px solid transparent;
+  border-radius: 8px;
   background: linear-gradient(85deg, #f2eeee, #eff0f6);
   color: #000;
   display: flex;
@@ -139,7 +140,7 @@ html.dark {
     text-wrap: nowrap;
     font-size: 12px;
     font-weight: bold;
-    letter-spacing: 5px;
+    letter-spacing: 0;
     left: -6px;
     bottom: -14px;
     transition: all 0.25s ease;
@@ -229,6 +230,19 @@ html.dark {
   &:not(:first-child) {
     margin-left: -130px;
     box-shadow: -3rem 0 3rem -3rem #b4adad;
+  }
+
+  &[data-filter-result='pass'] {
+    border-color: #16845b;
+  }
+
+  &[data-filter-result='review'] {
+    border-color: #c86b12;
+  }
+
+  &[data-filter-result='exclude'],
+  &[data-filter-result='error'] {
+    border-color: #c03555;
   }
 
   @media (max-width: 1200px) {

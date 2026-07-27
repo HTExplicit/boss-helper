@@ -1,17 +1,13 @@
 <script lang="ts" setup>
 import { TabsItem } from '@nuxt/ui'
-import { useRafFn } from '@vueuse/core'
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 import ChatBox from '@/components/ChatBox.vue'
-import DeliveryStatus from '@/components/DeliveryStatus.vue'
-import JobCards from '@/components/JobCards.vue'
 import Version from '@/components/Menu/Version.vue'
 import About from '@/components/Tabs/About.vue'
-import DeliveryTask from '@/components/Tabs/DeliveryTask.vue'
-import Filter from '@/components/Tabs/Filter.vue'
 import Logs from '@/components/Tabs/Logs.vue'
 import Settings from '@/components/Tabs/Settings.vue'
+import Workbench from '@/components/Tabs/Workbench.vue'
 import { useConf } from '@/composables/conf'
 import { useModel } from '@/composables/useModel'
 import { useSettings } from '@/composables/useSettings'
@@ -27,93 +23,20 @@ const appearance = computed(() => settingsStore.settings.appearance)
 
 const items = computed<TabsItem[]>(() => {
   const configs = [
-    { slot: 'task', label: '任务' },
-    { slot: 'native-filter', label: 'BOSS筛选' },
+    { slot: 'workbench', label: '工作台' },
     { slot: 'settings', label: '设置' },
-    { slot: 'logs', label: '日志', help: '反正你也不看' },
-    { slot: 'about', label: '关于', help: '项目是写不完美的,但总要去追求完美' },
+    { slot: 'logs', label: '日志' },
+    { slot: 'about', label: '关于' },
   ] satisfies (TabsItem | boolean | null | undefined | '')[]
 
   return configs.filter((item) => !!item) as TabsItem[]
 })
 
-// const externalFilter = ref<HTMLElement>()
 const container = ref<HTMLElement>()
-const isFeatureEnabled = ref(false)
-const helpContent = ref('鼠标移到对应元素查看提示')
-const anchor = ref({ x: 0, y: 0 })
-const isHovering = ref(false)
-const helpVisible = computed(() => isFeatureEnabled.value && isHovering.value)
-let lastElement: HTMLElement | null = null
-let lastRect = { left: 0, top: 0, width: 0, height: 0 }
-let root: ShadowRoot | Document = document
-const boxStyles = shallowRef({
-  display: 'none',
-  width: '0px',
-  height: '0px',
-  transform: 'translate(0, 0)',
-})
-
-watch(helpVisible, (visible) => {
-  if (visible) {
-    resume()
-  } else {
-    pause()
-    lastElement = null
-    boxStyles.value = { ...boxStyles.value, display: 'none' }
-  }
-})
-
-const reference = computed(() => ({
-  getBoundingClientRect: () =>
-    ({
-      width: 0,
-      height: 0,
-      left: anchor.value.x,
-      right: anchor.value.x,
-      top: anchor.value.y,
-      bottom: anchor.value.y,
-    }) as DOMRect,
-}))
-
-const updateOverlay = () => {
-  const target = root.elementFromPoint(anchor.value.x, anchor.value.y) as HTMLElement | null
-  const el = target?.closest('[data-help]') as HTMLElement | null
-  const help = el?.dataset.help || ''
-  if (!el || help === 'no-help') {
-    if (boxStyles.value.display !== 'none') {
-      boxStyles.value = { ...boxStyles.value, display: 'none' }
-      lastElement = null
-    }
-    return
-  }
-
-  const rect = el.getBoundingClientRect()
-  const hasMoved =
-    Math.abs(rect.left - lastRect.left) > 0.5 ||
-    Math.abs(rect.top - lastRect.top) > 0.5 ||
-    rect.width !== lastRect.width
-
-  if (el === lastElement && !hasMoved) return
-
-  lastElement = el
-  lastRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
-  helpContent.value = help
-
-  boxStyles.value = {
-    display: 'block',
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
-    transform: `translate(${rect.left}px, ${rect.top}px)`,
-  }
-}
-
-const { pause, resume } = useRafFn(updateOverlay, { immediate: false })
 
 const chatOpen = ref(appearance.value.defaultShowChatBox)
 
 onMounted(() => {
-  root = (container.value?.getRootNode() as ShadowRoot) ?? document
   void conf.confInit()
   void settingsStore.init()
   void model.initModel()
@@ -137,19 +60,11 @@ function openStore() {
     })
     .open()
 }
-
-function onPointerMove(ev: PointerEvent) {
-  if (!helpVisible.value) {
-    return
-  }
-  anchor.value.x = ev.clientX
-  anchor.value.y = ev.clientY
-}
 </script>
 
 <template>
   <div
-    class="shadow-wrapper w-284 max-w-284 min-w-284 m-10 mx-auto mb-24"
+    class="shadow-wrapper w-284 max-w-[calc(100vw-2rem)] min-w-0 m-4 sm:m-10 mx-auto mb-24"
     :style="{
       marginRight:
         appearance.leftChat && appearance.contentOffset != 25
@@ -163,30 +78,10 @@ function onPointerMove(ev: PointerEvent) {
     ref="container"
   >
     <UApp :portal="container" :toaster="{ position: 'top-right', ui: { viewport: 'z-100000' } }">
-      <div class="overlay-box" :style="boxStyles" />
-      <UTooltip
-        :open="helpVisible"
-        :reference="reference"
-        :content="{
-          side: 'top',
-          sideOffset: 20,
-          updatePositionStrategy: 'always',
-        }"
-        :text="helpContent"
-        :ui="{
-          content:
-            'z-1000 flex items-center gap-1 bg-default text-highlighte shadow-xl rounded-md ring-1 ring-default h-auto px-3 py-2 text-[17px] leading-snug select-none pointer-events-auto backdrop-blur-none opacity-100 wrap-break-word',
-          text: 'whitespace-normal',
-        }"
-      />
-      <div
-        @pointermove.passive="onPointerMove"
-        @mouseenter="isHovering = true"
-        @mouseleave="isHovering = false"
-      >
-        <div class="rounded-xl pt-3 pb-6 px-4 bg-default flex flex-col">
+      <div>
+        <div class="rounded-lg pt-3 pb-6 px-4 bg-default flex flex-col">
           <div class="flex gap-2 items-center">
-            <span class="text-xl">{{ !appearance.hideHeader ? 'Boss-Helper' : 'Helper' }}</span>
+            <span class="text-xl">{{ !appearance.hideHeader ? 'BossHelper' : 'Helper' }}</span>
             <UChip :show="isDot">
               <UButton color="primary" variant="subtle" @click="openStore" size="xs">
                 v{{ VITE_VERSION }} {{ isDot ? ' 有更新' : '' }}
@@ -212,20 +107,13 @@ function onPointerMove(ev: PointerEvent) {
               <Alert :id="`netConf-${item.key}`" v-bind="item.data" />
             </template>
           </div>
-          <DeliveryStatus />
           <UTabs
-            data-help="no-help"
             :items="items"
             variant="link"
             :ui="{ list: 'items-center' }"
             :unmount-on-hide="false"
           >
-            <template #task>
-              <DeliveryTask />
-            </template>
-            <template #native-filter>
-              <Filter />
-            </template>
+            <template #workbench><Workbench /></template>
             <template #settings><Settings /></template>
             <template #logs><Logs /></template>
             <template #about><About /></template>
@@ -251,18 +139,10 @@ function onPointerMove(ev: PointerEvent) {
               >
                 反馈
               </UButton>
-              <UCheckbox
-                class="ml-2"
-                size="md"
-                color="neutral"
-                v-model="isFeatureEnabled"
-                label="帮助"
-              />
             </template>
           </UTabs>
         </div>
       </div>
-      <JobCards />
       <ChatBox v-model:open="chatOpen" />
     </UApp>
   </div>

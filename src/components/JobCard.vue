@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 
 import { JobStatus } from '@/composables/useApplying/type'
 import { JobData, useHelper } from '@/composables/useHelper'
+import type { FilterResult, ReviewResolution } from '@/domain/filtering'
 
 const helper = useHelper()
 
@@ -16,6 +17,65 @@ const jobResult = computed(() => {
 })
 
 const filterDecision = computed(() => helper.deliveryRuntime?.decisionFor(props.job.key) ?? null)
+const screeningSnapshot = computed(() => helper.deliveryRuntime?.screening?.value ?? null)
+const originalFilterResult = computed(
+  () => screeningSnapshot.value?.results[props.job.key] ?? filterDecision.value?.result ?? null,
+)
+const reviewResolution = computed(
+  () => screeningSnapshot.value?.reviewOverrides[props.job.key] ?? null,
+)
+const effectiveFilterResult = computed<FilterResult | null>(() => {
+  if (originalFilterResult.value !== 'review') return originalFilterResult.value
+  return reviewResolution.value ?? 'review'
+})
+const resultLabels: Record<FilterResult, string> = {
+  pass: '合格',
+  exclude: '排除',
+  review: '待复核',
+  error: '配置错误',
+}
+const resultColors: Record<FilterResult, 'success' | 'error' | 'warning' | 'neutral'> = {
+  pass: 'success',
+  exclude: 'error',
+  review: 'warning',
+  error: 'error',
+}
+const resultLabel = computed(() => {
+  if (originalFilterResult.value === 'review' && reviewResolution.value === 'pass')
+    return '人工放行'
+  if (originalFilterResult.value === 'review' && reviewResolution.value === 'exclude')
+    return '人工排除'
+  return effectiveFilterResult.value ? resultLabels[effectiveFilterResult.value] : null
+})
+const reviewAction = ref<ReviewResolution | 'clear' | null>(null)
+const reviewActionError = ref<string | null>(null)
+const reviewDisabled = computed(
+  () => helper.deliveryRuntime?.screeningStale?.value === true || reviewAction.value != null,
+)
+
+async function decideReview(resolution: ReviewResolution): Promise<void> {
+  reviewAction.value = resolution
+  reviewActionError.value = null
+  try {
+    await helper.deliveryRuntime.resolveReview(props.job.key, resolution)
+  } catch (error) {
+    reviewActionError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    reviewAction.value = null
+  }
+}
+
+async function undoReview(): Promise<void> {
+  reviewAction.value = 'clear'
+  reviewActionError.value = null
+  try {
+    await helper.deliveryRuntime.clearReview(props.job.key)
+  } catch (error) {
+    reviewActionError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    reviewAction.value = null
+  }
+}
 
 const stateMaps: Record<JobStatus, string> = {
   pending: '#CECECE',
@@ -73,6 +133,7 @@ function getActiveTimeType(job: JobData): 'success' | 'warning' | 'error' {
   <div
     class="job-card"
     :class="{ 'job-card-hover': hover }"
+    :data-filter-result="effectiveFilterResult ?? undefined"
     :style="{
       '--state-color': jobStatus.color,
       '--state-show': jobStatus.show,
@@ -90,10 +151,77 @@ function getActiveTimeType(job: JobData): 'success' | 'warning' | 'error' {
     <div
       v-if="filterDecision"
       data-testid="filter-decision"
-      class="border-y border-default py-2 text-xs text-warning break-words"
+      class="border-y border-default py-2 text-xs break-words flex flex-col gap-1.5"
     >
-      <strong>{{ filterDecision.ruleName }}</strong>
-      <span class="ml-1">{{ filterDecision.reason }}</span>
+      <div class="flex items-center gap-2">
+        <UBadge
+          v-if="effectiveFilterResult && resultLabel"
+          :color="resultColors[effectiveFilterResult]"
+          variant="subtle"
+          size="sm"
+        >
+          {{ resultLabel }}
+        </UBadge>
+        <strong>{{ filterDecision.ruleName }}</strong>
+      </div>
+      <span>{{ filterDecision.reason }}</span>
+      <dl
+        v-if="filterDecision.actualValue || filterDecision.expectedValue"
+        class="grid grid-cols-[3rem_minmax(0,1fr)] gap-x-2 gap-y-1"
+      >
+        <dt class="text-muted">实际：</dt>
+        <dd class="min-w-0 break-words">{{ filterDecision.actualValue ?? '未提供' }}</dd>
+        <dt class="text-muted">规则：</dt>
+        <dd class="min-w-0 break-words">{{ filterDecision.expectedValue ?? '以筛选原因为准' }}</dd>
+      </dl>
+      <div
+        v-if="originalFilterResult === 'review'"
+        class="flex flex-wrap items-center gap-1.5 pt-1"
+      >
+        <template v-if="!reviewResolution">
+          <UButton
+            data-testid="review-pass"
+            icon="i-lucide-check"
+            size="xs"
+            color="success"
+            variant="subtle"
+            :disabled="reviewDisabled"
+            :loading="reviewAction === 'pass'"
+            @click="decideReview('pass')"
+          >
+            {{ helper.deliveryRuntime?.screeningStale?.value ? '请重新筛选' : '本次放行' }}
+          </UButton>
+          <UButton
+            data-testid="review-exclude"
+            icon="i-lucide-x"
+            size="xs"
+            color="error"
+            variant="subtle"
+            :disabled="reviewDisabled"
+            :loading="reviewAction === 'exclude'"
+            @click="decideReview('exclude')"
+          >
+            {{ helper.deliveryRuntime?.screeningStale?.value ? '请重新筛选' : '本次排除' }}
+          </UButton>
+        </template>
+        <UButton
+          v-else
+          data-testid="review-undo"
+          icon="i-lucide-rotate-ccw"
+          size="xs"
+          color="neutral"
+          variant="subtle"
+          :disabled="reviewDisabled"
+          :loading="reviewAction === 'clear'"
+          @click="undoReview"
+        >
+          {{ helper.deliveryRuntime?.screeningStale?.value ? '请重新筛选' : '撤销人工决定' }}
+        </UButton>
+      </div>
+      <span v-if="helper.deliveryRuntime?.screeningStale?.value" class="text-warning">
+        结果待更新，复核已禁用
+      </span>
+      <span v-if="reviewActionError" class="text-error">{{ reviewActionError }}</span>
     </div>
     <div
       v-show="showDescription"

@@ -1,4 +1,12 @@
-export type FilterResult = 'pass' | 'exclude' | 'error'
+export type FilterResult = 'pass' | 'exclude' | 'review' | 'error'
+export type ReviewResolution = 'pass' | 'exclude'
+
+export interface PrimaryFilterReason {
+  ruleId: string
+  ruleName: string
+  result: 'exclude' | 'review'
+  count: number
+}
 
 export interface FilterDecision {
   jobKey: string
@@ -6,6 +14,8 @@ export interface FilterDecision {
   ruleName: string
   result: FilterResult
   reason: string
+  actualValue?: string
+  expectedValue?: string
   decidedAt: number
 }
 
@@ -59,6 +69,8 @@ export interface ScreeningSnapshot {
   results: Record<string, FilterResult>
   statistics: Record<FilterResult, number>
   configurationErrors: FilterDecision[]
+  reviewOverrides: Record<string, ReviewResolution>
+  primaryReasons: PrimaryFilterReason[]
 }
 
 export interface BasicScreeningContext {
@@ -83,6 +95,7 @@ function decision(
   ruleName: string,
   result: FilterResult,
   reason: string,
+  evidence: Pick<FilterDecision, 'actualValue' | 'expectedValue'> = {},
 ): FilterDecision {
   return {
     jobKey: '',
@@ -90,6 +103,7 @@ function decision(
     ruleName,
     result,
     reason,
+    ...evidence,
     decidedAt: Date.now(),
   }
 }
@@ -113,17 +127,31 @@ export function evaluateKeywordRule(
     return decision(ruleId, ruleName, 'error', `${ruleName}已启用，但关键词为空`)
   }
 
-  const text = values.join('\n').toLocaleLowerCase()
+  const actualValues = values.map((value) => value.trim()).filter(Boolean)
+  const evidence = {
+    actualValue: actualValues.join('、') || '空值',
+    expectedValue: `${rule.mode === 'include' ? '包含' : '排除'}${
+      rule.match === 'all' ? '全部' : '任一'
+    }关键词：${rule.keywords
+      .map((value) => value.trim())
+      .filter(Boolean)
+      .join('、')}`,
+  }
+  if (actualValues.length === 0) {
+    return decision(ruleId, ruleName, 'review', `${ruleName}字段缺失`, evidence)
+  }
+
+  const text = actualValues.join('\n').toLocaleLowerCase()
   const matches = keywords.map((keyword) => text.includes(keyword))
   const matched = rule.match === 'all' ? matches.every(Boolean) : matches.some(Boolean)
   const excluded = rule.mode === 'include' ? !matched : matched
 
   if (excluded) {
     const expectation = rule.mode === 'include' ? '未满足包含条件' : '命中排除条件'
-    return decision(ruleId, ruleName, 'exclude', `${ruleName}${expectation}`)
+    return decision(ruleId, ruleName, 'exclude', `${ruleName}${expectation}`, evidence)
   }
 
-  return decision(ruleId, ruleName, 'pass', `${ruleName}通过`)
+  return decision(ruleId, ruleName, 'pass', `${ruleName}通过`, evidence)
 }
 
 function stableStringify(value: unknown): string {
@@ -234,10 +262,17 @@ function evaluateRange(
   salary: boolean,
 ): FilterDecision {
   if (!rule.enabled) return forJob(decision(ruleId, ruleName, 'pass', `${ruleName}未启用`), jobKey)
+  const unit = salary ? 'K' : '人'
+  const evidence = {
+    actualValue: text.trim() || '空值',
+    expectedValue: `${rule.min == null ? '不限' : `${rule.min}${unit}`} - ${
+      rule.max == null ? '不限' : `${rule.max}${unit}`
+    }`,
+  }
   const parsed = parseRange(text, salary)
   if (!parsed) {
     return forJob(
-      decision(ruleId, ruleName, 'error', `${ruleName}无法解析: ${text || '空值'}`),
+      decision(ruleId, ruleName, 'review', `${ruleName}无法解析: ${text || '空值'}`, evidence),
       jobKey,
     )
   }
@@ -251,6 +286,7 @@ function evaluateRange(
       ruleName,
       overlaps ? 'pass' : 'exclude',
       overlaps ? `${ruleName}通过` : `${ruleName}${text}不在设定范围内`,
+      evidence,
     ),
     jobKey,
   )
@@ -264,6 +300,17 @@ function evaluateChoice(
   value: string,
 ): FilterDecision {
   if (!rule.enabled) return forJob(decision(ruleId, ruleName, 'pass', `${ruleName}未启用`), jobKey)
+  const evidence = {
+    actualValue: value.trim() || '空值',
+    expectedValue: `${rule.mode === 'include' ? '包含' : '排除'}选项：${rule.values
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .join('、')}`,
+  }
+  if (!value.trim()) {
+    return forJob(decision(ruleId, ruleName, 'review', `${ruleName}字段缺失`, evidence), jobKey)
+  }
+
   const normalized = value.trim().toLocaleLowerCase()
   const matched = rule.values.some((item) => item.trim().toLocaleLowerCase() === normalized)
   const excluded = rule.mode === 'include' ? !matched : matched
@@ -273,6 +320,7 @@ function evaluateChoice(
       ruleName,
       excluded ? 'exclude' : 'pass',
       excluded ? `${ruleName}${value || '空值'}不符合条件` : `${ruleName}通过`,
+      evidence,
     ),
     jobKey,
   )
@@ -294,8 +342,10 @@ function createSnapshot(
     createdAt: Date.now(),
     decisions: {},
     results: {},
-    statistics: { pass: 0, exclude: 0, error: 0 },
+    statistics: { pass: 0, exclude: 0, review: 0, error: 0 },
     configurationErrors,
+    reviewOverrides: {},
+    primaryReasons: [],
   }
 }
 
@@ -303,10 +353,76 @@ function setResult(snapshot: ScreeningSnapshot, jobKey: string, decisions: Filte
   const result =
     decisions.find((item) => item.result === 'error')?.result ??
     decisions.find((item) => item.result === 'exclude')?.result ??
+    decisions.find((item) => item.result === 'review')?.result ??
     'pass'
   snapshot.decisions[jobKey] = decisions
   snapshot.results[jobKey] = result
   snapshot.statistics[result] += 1
+
+  if (result === 'exclude' || result === 'review') {
+    const primary = decisions.find((item) => item.result === result)
+    if (primary) {
+      const existing = snapshot.primaryReasons.find(
+        (item) => item.ruleId === primary.ruleId && item.result === result,
+      )
+      if (existing) {
+        existing.count += 1
+      } else {
+        snapshot.primaryReasons.push({
+          ruleId: primary.ruleId,
+          ruleName: primary.ruleName,
+          result,
+          count: 1,
+        })
+      }
+    }
+  }
+}
+
+export function effectiveFilterResult(
+  snapshot: ScreeningSnapshot,
+  jobKey: string,
+): FilterResult | undefined {
+  const result = snapshot.results[jobKey]
+  if (result !== 'review') return result
+  return snapshot.reviewOverrides[jobKey] ?? result
+}
+
+export function effectiveScreeningStatistics(
+  snapshot: ScreeningSnapshot,
+): Record<FilterResult, number> {
+  const statistics: Record<FilterResult, number> = {
+    pass: 0,
+    exclude: 0,
+    review: 0,
+    error: snapshot.configurationErrors.length,
+  }
+  for (const jobKey of Object.keys(snapshot.results)) {
+    const result = effectiveFilterResult(snapshot, jobKey)
+    if (result) statistics[result] += 1
+  }
+  return statistics
+}
+
+export function resolveReview(
+  snapshot: ScreeningSnapshot,
+  jobKey: string,
+  resolution: ReviewResolution,
+): void {
+  if (snapshot.results[jobKey] !== 'review') {
+    throw new Error('只有待复核岗位可以人工决定')
+  }
+  snapshot.reviewOverrides[jobKey] = resolution
+}
+
+export function clearReviewResolution(snapshot: ScreeningSnapshot, jobKey: string): void {
+  delete snapshot.reviewOverrides[jobKey]
+}
+
+export function unresolvedReviewJobKeys(snapshot: ScreeningSnapshot): string[] {
+  return Object.entries(snapshot.results)
+    .filter(([jobKey, result]) => result === 'review' && !snapshot.reviewOverrides[jobKey])
+    .map(([jobKey]) => jobKey)
 }
 
 export function screenBasicJobs(
@@ -318,16 +434,12 @@ export function screenBasicJobs(
   const errors = validateBasicSettings(settings)
   const snapshot = createSnapshot(accountId, settings, jobs, 'basic', errors)
 
-  for (const job of jobs) {
-    if (errors.length > 0) {
-      setResult(
-        snapshot,
-        job.key,
-        errors.map((item) => forJob(item, job.key)),
-      )
-      continue
-    }
+  if (errors.length > 0) {
+    snapshot.statistics.error = errors.length
+    return snapshot
+  }
 
+  for (const job of jobs) {
     const checks: Array<() => FilterDecision> = [
       () =>
         forJob(
@@ -381,6 +493,10 @@ export function screenBasicJobs(
             settings.filter.recruiterOnlineOnly && !job.recruiterOnline
               ? '招聘者当前不在线'
               : '招聘者在线状态通过',
+            {
+              actualValue: job.recruiterOnline ? '在线' : '离线',
+              expectedValue: '在线',
+            },
           ),
           job.key,
         ),
@@ -391,6 +507,10 @@ export function screenBasicJobs(
             '猎头',
             settings.filter.excludeHeadhunter && job.isHeadhunter ? 'exclude' : 'pass',
             settings.filter.excludeHeadhunter && job.isHeadhunter ? '招聘者为猎头' : '猎头规则通过',
+            {
+              actualValue: job.isHeadhunter ? '猎头' : '非猎头',
+              expectedValue: '非猎头',
+            },
           ),
           job.key,
         ),
@@ -401,6 +521,10 @@ export function screenBasicJobs(
             '已沟通',
             settings.filter.excludeContacted && job.contact ? 'exclude' : 'pass',
             settings.filter.excludeContacted && job.contact ? '该岗位已沟通' : '沟通状态通过',
+            {
+              actualValue: job.contact ? '已沟通' : '未沟通',
+              expectedValue: '未沟通',
+            },
           ),
           job.key,
         ),
@@ -415,6 +539,10 @@ export function screenBasicJobs(
             settings.filter.sameCompany && context.deliveredBrandIds?.has(job.brandId)
               ? '相同公司已投递'
               : '相同公司规则通过',
+            {
+              actualValue: job.companyName,
+              expectedValue: '未投递过该公司',
+            },
           ),
           job.key,
         ),
@@ -429,6 +557,10 @@ export function screenBasicJobs(
             settings.filter.sameHr && context.deliveredBossIds?.has(job.bossId)
               ? '相同HR已投递'
               : '相同HR规则通过',
+            {
+              actualValue: job.recruiterTitle || job.bossId,
+              expectedValue: '未投递过该 HR',
+            },
           ),
           job.key,
         ),
@@ -438,7 +570,7 @@ export function screenBasicJobs(
     for (const check of checks) {
       const result = check()
       decisions.push(result)
-      if (result.result !== 'pass') break
+      if (result.result === 'exclude' || result.result === 'error') break
     }
     setResult(snapshot, job.key, decisions)
   }
@@ -464,17 +596,18 @@ export async function screenAdvancedJobs(
   jobs: ScreeningJob[],
   options: AdvancedScreeningOptions,
 ): Promise<ScreeningSnapshot> {
-  const errors = validateAdvancedSettings(settings)
+  const errors = [...basic.configurationErrors, ...validateAdvancedSettings(settings)]
   const snapshot = createSnapshot(basic.accountId, settings, jobs, 'advanced', errors)
+
+  if (errors.length > 0) {
+    snapshot.statistics.error = errors.length
+    return snapshot
+  }
 
   for (const job of jobs) {
     const existing = basic.decisions[job.key] ?? []
-    if (basic.results[job.key] !== 'pass') {
+    if (basic.results[job.key] === 'exclude' || basic.results[job.key] === 'error') {
       setResult(snapshot, job.key, [...existing])
-      continue
-    }
-    if (errors.length > 0) {
-      setResult(snapshot, job.key, [...existing, ...errors.map((item) => forJob(item, job.key))])
       continue
     }
     if (!hasAdvancedRules(settings)) {
@@ -490,7 +623,10 @@ export async function screenAdvancedJobs(
       setResult(snapshot, job.key, [
         ...existing,
         forJob(
-          decision('job-detail', '岗位详情', 'error', `岗位详情获取失败: ${message}`),
+          decision('job-detail', '岗位详情', 'review', `岗位详情获取失败: ${message}`, {
+            actualValue: message,
+            expectedValue: '成功获取岗位详情',
+          }),
           job.key,
         ),
       ])
@@ -524,7 +660,13 @@ export async function screenAdvancedJobs(
           return forJob(decision('activity', '活跃度', 'pass', '活跃度未启用'), job.key)
         }
         if (details.activeTime == null) {
-          return forJob(decision('activity', '活跃度', 'error', '招聘者活跃时间缺失'), job.key)
+          return forJob(
+            decision('activity', '活跃度', 'review', '招聘者活跃时间缺失', {
+              actualValue: '未提供',
+              expectedValue: `最近 ${settings.filter.maxInactiveDays} 天内活跃`,
+            }),
+            job.key,
+          )
         }
         const inactiveDays = (Date.now() - details.activeTime) / 86_400_000
         return forJob(
@@ -535,6 +677,10 @@ export async function screenAdvancedJobs(
             inactiveDays > settings.filter.maxInactiveDays
               ? '招聘者活跃时间超过限制'
               : '活跃度通过',
+            {
+              actualValue: `${Math.max(0, Math.floor(inactiveDays))} 天前活跃`,
+              expectedValue: `最近 ${settings.filter.maxInactiveDays} 天内活跃`,
+            },
           ),
           job.key,
         )
@@ -546,6 +692,10 @@ export async function screenAdvancedJobs(
             '金牌HR',
             settings.filter.excludeGoldHr && details.isGoldHr ? 'exclude' : 'pass',
             settings.filter.excludeGoldHr && details.isGoldHr ? '招聘者为金牌HR' : '金牌HR规则通过',
+            {
+              actualValue: details.isGoldHr ? '金牌 HR' : '普通 HR',
+              expectedValue: '非金牌 HR',
+            },
           ),
           job.key,
         ),
@@ -553,7 +703,13 @@ export async function screenAdvancedJobs(
         if (!settings.filter.mapEnabled)
           return forJob(decision('map', '地图', 'pass', '地图未启用'), job.key)
         if (!options.evaluateMap)
-          return forJob(decision('map', '地图', 'error', '地图筛选未初始化'), job.key)
+          return forJob(
+            decision('map', '地图', 'review', '地图筛选未初始化', {
+              actualValue: '未初始化',
+              expectedValue: '满足地图限制',
+            }),
+            job.key,
+          )
         try {
           const result = await options.evaluateMap(job, details)
           return forJob(
@@ -562,19 +718,35 @@ export async function screenAdvancedJobs(
               '地图',
               result.pass ? 'pass' : 'exclude',
               result.reason ?? (result.pass ? '地图筛选通过' : '地图筛选未通过'),
+              {
+                actualValue: result.reason ?? (result.pass ? '地图筛选通过' : '地图筛选未通过'),
+                expectedValue: '满足地图限制',
+              },
             ),
             job.key,
           )
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
-          return forJob(decision('map', '地图', 'error', `地图筛选失败: ${message}`), job.key)
+          return forJob(
+            decision('map', '地图', 'review', `地图筛选失败: ${message}`, {
+              actualValue: message,
+              expectedValue: '满足地图限制',
+            }),
+            job.key,
+          )
         }
       },
       async () => {
         if (!settings.filter.aiEnabled)
           return forJob(decision('ai', 'AI', 'pass', 'AI筛选未启用'), job.key)
         if (!options.evaluateAi)
-          return forJob(decision('ai', 'AI', 'error', 'AI筛选未初始化'), job.key)
+          return forJob(
+            decision('ai', 'AI', 'review', 'AI筛选未初始化', {
+              actualValue: '未初始化',
+              expectedValue: '达到 AI 筛选要求',
+            }),
+            job.key,
+          )
         try {
           const result = await options.evaluateAi(job, details)
           return forJob(
@@ -583,12 +755,22 @@ export async function screenAdvancedJobs(
               'AI',
               result.pass ? 'pass' : 'exclude',
               result.reason ?? (result.pass ? 'AI筛选通过' : 'AI筛选未通过'),
+              {
+                actualValue: result.reason ?? (result.pass ? 'AI筛选通过' : 'AI筛选未通过'),
+                expectedValue: '达到 AI 筛选要求',
+              },
             ),
             job.key,
           )
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
-          return forJob(decision('ai', 'AI', 'error', `AI筛选失败: ${message}`), job.key)
+          return forJob(
+            decision('ai', 'AI', 'review', `AI筛选失败: ${message}`, {
+              actualValue: message,
+              expectedValue: '达到 AI 筛选要求',
+            }),
+            job.key,
+          )
         }
       },
     ]
@@ -597,7 +779,7 @@ export async function screenAdvancedJobs(
     for (const check of checks) {
       const result = await check()
       decisions.push(result)
-      if (result.result !== 'pass') break
+      if (result.result === 'exclude' || result.result === 'error') break
     }
     setResult(snapshot, job.key, decisions)
   }

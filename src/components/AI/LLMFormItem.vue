@@ -20,6 +20,10 @@ const fromVal = defineModel<any>({
 
 const LLMFormRef = inject<Ref<HTMLDivElement>>('LLMFormRef')
 const isSetVal = ref(fromVal.value !== undefined)
+
+function updateOptionalValue(enabled: boolean | 'indeterminate') {
+  if (!enabled) fromVal.value = undefined
+}
 </script>
 
 <template>
@@ -58,11 +62,7 @@ const isSetVal = ref(fromVal.value !== undefined)
     <UCheckbox
       v-if="info.config?.disabled || !info.required"
       v-model="isSetVal"
-      @update:model-value="
-        (x) => {
-          if (!x) fromVal = undefined
-        }
-      "
+      @update:model-value="updateOptionalValue"
       :disable="info.config?.disabled"
     />
     <template v-if="info.required || isSetVal">

@@ -1,9 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import ChoiceRuleField from '@/components/Settings/ChoiceRuleField.vue'
-import KeywordRuleField from '@/components/Settings/KeywordRuleField.vue'
-import RangeRuleField from '@/components/Settings/RangeRuleField.vue'
 import Appearance from '@/components/Tabs/ConfigItem/Appearance.vue'
 import { useHelper } from '@/composables/useHelper'
 import { useSettings } from '@/composables/useSettings'
@@ -18,7 +15,6 @@ const settings = settingsStore.settings
 const toast = useToast()
 
 const sections = [
-  { label: '筛选', value: 'filter', icon: 'i-lucide-list-filter' },
   { label: '投递', value: 'delivery', icon: 'i-lucide-send' },
   { label: '消息', value: 'message', icon: 'i-lucide-message-square' },
   { label: 'AI', value: 'ai', icon: 'i-lucide-sparkles' },
@@ -74,12 +70,8 @@ function removeModel(index: number): void {
   if (settings.ai.greetingModel === removed.id) settings.ai.greetingModel = ''
 }
 
-function setActivityEnabled(enabled: boolean): void {
-  settings.filter.maxInactiveDays = enabled ? (settings.filter.maxInactiveDays ?? 7) : null
-}
-
 async function exportSettings(): Promise<void> {
-  exportJson(settingsStore.exportSettings(), 'BossHelper-0.6配置')
+  exportJson(settingsStore.exportSettings(), 'BossHelper-v0.7.0-配置')
 }
 
 async function importSettings(): Promise<void> {
@@ -156,102 +148,23 @@ async function confirmDataAction(): Promise<void> {
     </div>
 
     <div
-      v-if="settingsStore.validationErrors.value.length > 0"
+      v-if="settingsStore.operationalValidationErrors.value.length > 0"
       class="border-l-2 border-error pl-3 text-sm text-error"
     >
-      <div v-for="error in settingsStore.validationErrors.value" :key="error">{{ error }}</div>
+      <div v-for="error in settingsStore.operationalValidationErrors.value" :key="error">
+        {{ error }}
+      </div>
     </div>
 
     <UAccordion
       type="multiple"
       :items="sections"
       :unmount-on-hide="false"
-      :default-value="['filter', 'delivery']"
+      :default-value="['delivery']"
       :ui="{ content: 'data-[state=open]:pt-1 data-[state=open]:pb-4 px-2' }"
     >
       <template #body="{ item }">
-        <section v-if="item.value === 'filter'" class="flex flex-col gap-3">
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3">
-            <KeywordRuleField v-model="settings.filter.jobTitle" label="岗位名" />
-            <KeywordRuleField v-model="settings.filter.company" label="公司名" />
-            <RangeRuleField v-model="settings.filter.salary" label="薪资" unit="K" />
-            <RangeRuleField v-model="settings.filter.companySize" label="公司规模" unit="人" />
-            <ChoiceRuleField v-model="settings.filter.experience" label="经验" />
-            <ChoiceRuleField v-model="settings.filter.education" label="学历" />
-            <KeywordRuleField v-model="settings.filter.industry" label="行业" />
-            <ChoiceRuleField v-model="settings.filter.financingStage" label="融资阶段" />
-            <KeywordRuleField v-model="settings.filter.skills" label="技能" />
-            <KeywordRuleField v-model="settings.filter.benefits" label="福利" />
-          </div>
-
-          <USeparator label="基础规则" />
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <USwitch v-model="settings.filter.excludeContacted" label="排除已沟通岗位" />
-            <USwitch v-model="settings.filter.recruiterOnlineOnly" label="仅在线招聘者" />
-            <USwitch v-model="settings.filter.excludeHeadhunter" label="排除猎头" />
-            <USwitch v-model="settings.filter.sameCompany" label="排除已投递公司" />
-            <USwitch v-model="settings.filter.sameHr" label="排除已投递 HR" />
-            <USwitch v-model="settings.filter.showExcluded" label="显示已排除岗位" />
-          </div>
-
-          <USeparator label="高级规则" />
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3">
-            <KeywordRuleField v-model="settings.filter.jobDescription" label="岗位详情" />
-            <KeywordRuleField v-model="settings.filter.fullAddress" label="完整地址" />
-            <KeywordRuleField v-model="settings.filter.recruiterTitle" label="招聘者职位" />
-            <div class="border-b border-default pb-3 flex flex-col gap-2">
-              <USwitch
-                :model-value="settings.filter.maxInactiveDays != null"
-                label="招聘者活跃度"
-                @update:model-value="setActivityEnabled"
-              />
-              <UInputNumber
-                v-if="settings.filter.maxInactiveDays != null"
-                v-model="settings.filter.maxInactiveDays"
-                :min="0"
-                :max="365"
-                suffix="天"
-              />
-            </div>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <USwitch v-model="settings.filter.excludeGoldHr" label="排除金牌 HR" />
-            <USwitch v-model="settings.filter.mapEnabled" label="地图筛选" />
-            <USwitch v-model="settings.filter.aiEnabled" label="AI 筛选" />
-          </div>
-
-          <div
-            v-if="settings.filter.mapEnabled"
-            class="border-y border-default py-3 grid grid-cols-1 sm:grid-cols-2 gap-3"
-          >
-            <UFormField label="地图 API Key"
-              ><UInput v-model="settings.filter.map.apiKey" type="password"
-            /></UFormField>
-            <UFormField label="地图起点"
-              ><UInput v-model="settings.filter.map.origin"
-            /></UFormField>
-            <UFormField label="直线距离上限 (km)"
-              ><UInputNumber v-model="settings.filter.map.maxStraightKm" :min="0"
-            /></UFormField>
-            <UFormField label="驾车距离上限 (km)"
-              ><UInputNumber v-model="settings.filter.map.maxDrivingKm" :min="0"
-            /></UFormField>
-            <UFormField label="驾车时长上限 (分钟)"
-              ><UInputNumber v-model="settings.filter.map.maxDrivingMinutes" :min="0"
-            /></UFormField>
-            <UFormField label="步行距离上限 (km)"
-              ><UInputNumber v-model="settings.filter.map.maxWalkingKm" :min="0"
-            /></UFormField>
-            <UFormField label="步行时长上限 (分钟)"
-              ><UInputNumber v-model="settings.filter.map.maxWalkingMinutes" :min="0"
-            /></UFormField>
-          </div>
-        </section>
-
-        <section
-          v-else-if="item.value === 'delivery'"
-          class="grid grid-cols-1 sm:grid-cols-2 gap-4"
-        >
+        <section v-if="item.value === 'delivery'" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <UFormField label="每日投递上限"
             ><UInputNumber v-model="settings.delivery.limit" :min="1" :max="150"
           /></UFormField>

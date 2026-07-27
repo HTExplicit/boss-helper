@@ -24,8 +24,8 @@ class MemoryStorage implements SettingsStorage {
   }
 }
 
-const SCREENING_KEY = 'local:boss-helper:screening:v2:user-1'
-const SESSION_KEY = 'local:boss-helper:delivery-session:v2:user-1'
+const SCREENING_KEY = 'local:boss-helper:screening:v3:user-1'
+const SESSION_KEY = 'local:boss-helper:delivery-session:v3:user-1'
 
 class ReorderingStorage extends MemoryStorage {
   private blockedKey: string | null = null
@@ -180,11 +180,8 @@ describe('DeliveryRuntime restoration', () => {
     session.requestConfirmation()
     session.confirm(0)
     session.recordSuccess()
-    storage.data.set('local:boss-helper:screening:v2:user-1', structuredClone(advanced))
-    storage.data.set(
-      'local:boss-helper:delivery-session:v2:user-1',
-      structuredClone(session.snapshot),
-    )
+    storage.data.set(SCREENING_KEY, structuredClone(advanced))
+    storage.data.set(SESSION_KEY, structuredClone(session.snapshot))
 
     const runtime = new DeliveryRuntime({
       accountId: () => 'user-1',
@@ -206,6 +203,34 @@ describe('DeliveryRuntime restoration', () => {
 
     runtime.resume()
     expect(runtime.phase.value).toBe('delivering')
+  })
+
+  it('discards legacy three-state cache before creating a fresh v3 snapshot', async () => {
+    const settings = reactive(createDefaultSettings())
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => true),
+      init: async () => {},
+    } as unknown as ReturnType<typeof useSettings>
+    const storage = new MemoryStorage()
+    storage.data.set('local:boss-helper:screening:v2:user-1', { legacy: true })
+    storage.data.set('local:boss-helper:delivery-session:v2:user-1', { legacy: true })
+    const runtime = new DeliveryRuntime({
+      accountId: () => 'user-1',
+      jobs: ref([job('boss::job-1')]),
+      storage,
+      settingsStore,
+      loadDetails: vi.fn(),
+      postDelivery: vi.fn().mockResolvedValue({ code: 0 }),
+      classifyError: () => 'ordinary',
+    })
+
+    await runtime.handleJobsChanged()
+
+    expect(storage.data.has('local:boss-helper:screening:v2:user-1')).toBe(false)
+    expect(storage.data.has('local:boss-helper:delivery-session:v2:user-1')).toBe(false)
+    expect(storage.data.has(SCREENING_KEY)).toBe(true)
   })
 
   it('caps a new session to the remaining daily delivery allowance', async () => {
@@ -265,7 +290,7 @@ describe('DeliveryRuntime restoration', () => {
         'boss::job-exclude': 'exclude',
         'boss::job-error': 'error',
       },
-      statistics: { pass: 1, exclude: 1, error: 1 },
+      statistics: { pass: 1, exclude: 1, review: 0, error: 1 },
     }
 
     expect(runtime.visibleJobs.value.map((item) => item.key)).toEqual(['boss::job-pass'])
@@ -276,6 +301,159 @@ describe('DeliveryRuntime restoration', () => {
       'boss::job-exclude',
       'boss::job-error',
     ])
+  })
+
+  it('keeps the applied result visible but marks it stale after settings change', async () => {
+    const settings = reactive(createDefaultSettings())
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => true),
+      init: async () => {},
+    } as unknown as ReturnType<typeof useSettings>
+    const runtime = new DeliveryRuntime({
+      accountId: () => 'user-1',
+      jobs: ref([job('boss::job-1')]),
+      storage: new MemoryStorage(),
+      settingsStore,
+      loadDetails: vi.fn(),
+      postDelivery: vi.fn().mockResolvedValue({ code: 0 }),
+      classifyError: () => 'ordinary',
+    })
+
+    await runtime.handleJobsChanged()
+    await runtime.preScreen()
+    const applied = runtime.screening.value
+
+    settings.filter.excludeHeadhunter = true
+    settings.revision += 1
+    await nextTick()
+
+    expect(runtime.screening.value).toBe(applied)
+    expect(runtime.screeningStale.value).toBe(true)
+    expect(runtime.phase.value).toBe('ready')
+    expect(runtime.canStartDelivery.value).toBe(false)
+  })
+
+  it('resolves review jobs for the current batch and filters jobs by effective result', async () => {
+    const settings = reactive(createDefaultSettings())
+    settings.filter.salary = { enabled: true, min: 10, max: 20 }
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => true),
+      init: async () => {},
+    } as unknown as ReturnType<typeof useSettings>
+    const pass = job('boss::job-pass')
+    const review = job('boss::job-review')
+    review.salary = '面议'
+    const runtime = new DeliveryRuntime({
+      accountId: () => 'user-1',
+      jobs: ref([pass, review]),
+      storage: new MemoryStorage(),
+      settingsStore,
+      loadDetails: vi.fn(),
+      postDelivery: vi.fn().mockResolvedValue({ code: 0 }),
+      classifyError: () => 'ordinary',
+    })
+
+    await runtime.handleJobsChanged()
+    await runtime.preScreen()
+
+    expect(runtime.counts.value).toMatchObject({ passed: 1, review: 1 })
+    expect(runtime.jobsForResult('review').map((item) => item.key)).toEqual(['boss::job-review'])
+
+    await runtime.resolveReview('boss::job-review', 'pass')
+
+    expect(runtime.counts.value).toMatchObject({ passed: 2, review: 0 })
+    expect(runtime.jobsForResult('pass').map((item) => item.key)).toEqual([
+      'boss::job-pass',
+      'boss::job-review',
+    ])
+  })
+
+  it('clears current-batch review decisions when filter settings change', async () => {
+    const settings = reactive(createDefaultSettings())
+    settings.filter.salary = { enabled: true, min: 10, max: 20 }
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => true),
+      init: async () => {},
+    } as unknown as ReturnType<typeof useSettings>
+    const review = job('boss::job-review')
+    review.salary = '面议'
+    const runtime = new DeliveryRuntime({
+      accountId: () => 'user-1',
+      jobs: ref([review]),
+      storage: new MemoryStorage(),
+      settingsStore,
+      loadDetails: vi.fn(),
+      postDelivery: vi.fn().mockResolvedValue({ code: 0 }),
+      classifyError: () => 'ordinary',
+    })
+
+    await runtime.handleJobsChanged()
+    await runtime.preScreen()
+    await runtime.resolveReview('boss::job-review', 'pass')
+    const applied = runtime.screening.value
+
+    settings.filter.excludeHeadhunter = true
+    settings.revision += 1
+    await nextTick()
+
+    expect(runtime.screening.value).toBe(applied)
+    expect(runtime.screeningStale.value).toBe(true)
+    expect(runtime.screening.value?.reviewOverrides).toEqual({})
+    expect(runtime.counts.value).toMatchObject({ passed: 0, review: 1 })
+  })
+
+  it('delivers passing jobs before pausing for review and continues the same task afterward', async () => {
+    const settings = reactive(createDefaultSettings())
+    settings.delivery.countdownSeconds = 0
+    settings.delivery.intervalSeconds = 0
+    settings.filter.salary = { enabled: true, min: 10, max: 20 }
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => true),
+      init: async () => {},
+    } as unknown as ReturnType<typeof useSettings>
+    const pass = job('boss::job-pass')
+    const review = job('boss::job-review')
+    review.salary = '面议'
+    const jobs = ref([pass, review])
+    const posted: string[] = []
+    const loadNextPage = vi.fn().mockResolvedValue(false)
+    const runtime = new DeliveryRuntime({
+      accountId: () => 'user-1',
+      jobs,
+      storage: new MemoryStorage(),
+      settingsStore,
+      loadDetails: vi.fn(),
+      loadNextPage,
+      postDelivery: vi.fn(async (value) => {
+        posted.push(value.key)
+        return { code: 0 }
+      }),
+      classifyError: () => 'ordinary',
+    })
+
+    await runtime.handleJobsChanged()
+    await runtime.preScreen()
+    runtime.requestDelivery()
+    runtime.confirmDelivery()
+
+    await vi.waitFor(() => expect(runtime.phase.value).toBe('reviewing'))
+    expect(posted).toEqual(['boss::job-pass'])
+    expect(loadNextPage).not.toHaveBeenCalled()
+
+    await runtime.resolveReview('boss::job-review', 'pass')
+    await runtime.continueAfterReview()
+
+    await vi.waitFor(() => expect(runtime.phase.value).toBe('completed'))
+    expect(posted).toEqual(['boss::job-pass', 'boss::job-review'])
+    expect(loadNextPage).toHaveBeenCalledOnce()
   })
 
   it('settles an in-flight POST once and pauses before starting the next job', async () => {
@@ -439,6 +617,42 @@ describe('DeliveryRuntime restoration', () => {
       successCount: 2,
       progress: 100,
     })
+  })
+
+  it('pauses a terminal quota failure before loading the next page', async () => {
+    const settings = reactive(createDefaultSettings())
+    settings.delivery.countdownSeconds = 0
+    settings.delivery.intervalSeconds = 0
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => true),
+      init: async () => {},
+    } as unknown as ReturnType<typeof useSettings>
+    const loadNextPage = vi.fn().mockResolvedValue(false)
+    const runtime = new DeliveryRuntime({
+      accountId: () => 'user-1',
+      jobs: ref([job('boss::job-1')]),
+      storage: new MemoryStorage(),
+      settingsStore,
+      loadDetails: vi.fn(),
+      loadNextPage,
+      postDelivery: vi.fn().mockRejectedValue(new Error('今日配额已用完')),
+      classifyError: () => 'quota',
+    })
+
+    await runtime.handleJobsChanged()
+    await runtime.preScreen()
+    runtime.requestDelivery()
+    runtime.confirmDelivery()
+
+    await vi.waitFor(() => expect(runtime.phase.value).toBe('paused'))
+    expect(runtime.sessionSnapshot.value).toMatchObject({
+      currentIndex: 1,
+      currentJobKey: null,
+      failureCount: 1,
+    })
+    expect(loadNextPage).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -850,8 +1064,8 @@ describe('DeliveryRuntime restoration', () => {
     await vi.waitFor(() => expect(runtime.phase.value).toBe('idle'))
     expect(runtime.screening.value).toBeNull()
     expect(runtime.sessionSnapshot.value).toBeNull()
-    expect(storage.data.has('local:boss-helper:screening:v2:user-1')).toBe(false)
-    expect(storage.data.has('local:boss-helper:delivery-session:v2:user-1')).toBe(false)
+    expect(storage.data.has(SCREENING_KEY)).toBe(false)
+    expect(storage.data.has(SESSION_KEY)).toBe(false)
     expect(post).toHaveBeenCalledOnce()
   })
 

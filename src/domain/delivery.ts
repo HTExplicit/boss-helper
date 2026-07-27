@@ -1,4 +1,4 @@
-import type { ScreeningSnapshot } from './filtering'
+import { effectiveFilterResult, type ScreeningSnapshot } from './filtering'
 import type { SettingsStorage } from './settings'
 
 export type DeliveryPhase =
@@ -9,6 +9,7 @@ export type DeliveryPhase =
   | 'countdown'
   | 'delivering'
   | 'paused'
+  | 'reviewing'
   | 'completed'
   | 'error'
 
@@ -61,7 +62,7 @@ export class DeliverySession {
   ): DeliverySession {
     const now = Date.now()
     const passingJobKeys = Object.entries(screening.results)
-      .filter(([, result]) => result === 'pass')
+      .filter(([jobKey]) => effectiveFilterResult(screening, jobKey) === 'pass')
       .map(([jobKey]) => jobKey)
     const jobKeys = Number.isFinite(maxJobs)
       ? passingJobKeys.slice(0, Math.max(0, Math.trunc(maxJobs)))
@@ -94,14 +95,16 @@ export class DeliverySession {
   }
 
   continueWith(screening: ScreeningSnapshot, maxJobs = Number.POSITIVE_INFINITY): number {
-    this.assertPhase('completed')
+    this.assertPhaseOneOf('completed', 'reviewing')
     if (screening.stage !== 'advanced' || screening.configurationErrors.length > 0) {
       throw new Error('筛选结果未完成或配置无效')
     }
 
     const existing = new Set(this.snapshot.jobKeys)
     const passingJobKeys = Object.entries(screening.results)
-      .filter(([jobKey, result]) => result === 'pass' && !existing.has(jobKey))
+      .filter(
+        ([jobKey]) => effectiveFilterResult(screening, jobKey) === 'pass' && !existing.has(jobKey),
+      )
       .map(([jobKey]) => jobKey)
     const additions = Number.isFinite(maxJobs)
       ? passingJobKeys.slice(0, Math.max(0, Math.trunc(maxJobs)))
@@ -116,6 +119,11 @@ export class DeliverySession {
       pauseReason: null,
     })
     return additions.length
+  }
+
+  waitForReview(reason = '当前页面存在待复核岗位'): void {
+    this.assertPhase('completed')
+    this.update({ phase: 'reviewing', currentJobKey: null, pauseReason: reason, error: null })
   }
 
   requestConfirmation(): void {
@@ -182,7 +190,7 @@ export class DeliverySession {
 
     const shouldPause =
       kind !== 'ordinary' || this.snapshot.consecutiveFailures >= this.maxConsecutiveFailures
-    if (shouldPause && this.snapshot.phase !== 'completed') {
+    if (shouldPause) {
       this.update({
         phase: 'paused',
         pauseReason: `${kind}: ${reason}`,
@@ -214,6 +222,12 @@ export class DeliverySession {
     }
   }
 
+  private assertPhaseOneOf(...expected: DeliveryPhase[]): void {
+    if (!expected.includes(this.snapshot.phase)) {
+      throw new Error(`投递阶段应为 ${expected.join(' 或 ')}，当前为 ${this.snapshot.phase}`)
+    }
+  }
+
   private update(values: Partial<DeliverySessionSnapshot>): void {
     Object.assign(this.snapshot, values, { updatedAt: Date.now() })
   }
@@ -223,6 +237,10 @@ export function restoreDeliverySession(stored: DeliverySessionSnapshot): Deliver
   const snapshot = clone(stored)
   snapshot.updatedAt = Date.now()
   snapshot.countdownRemaining = 0
+  if (snapshot.phase === 'reviewing') {
+    snapshot.currentJobKey = null
+    return snapshot
+  }
   if (snapshot.currentIndex < snapshot.jobKeys.length) {
     snapshot.phase = 'paused'
     snapshot.pauseReason = '页面刷新后已暂停，请确认后继续'

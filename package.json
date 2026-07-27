@@ -1,9 +1,9 @@
 {
   "name": "boss-helper",
   "displayName": "BossHelper",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
-  "description": "Boss直聘求职助手，提供可确认、可暂停的投递任务和两阶段岗位筛选",
+  "description": "Boss直聘求职助手，提供严格筛选、人工复核和可暂停的投递任务",
   "homepage": "https://github.com/z1990700333/boss-helper",
   "bugs": {
     "url": "https://github.com/z1990700333/boss-helper/issues"

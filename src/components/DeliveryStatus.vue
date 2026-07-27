@@ -15,6 +15,7 @@ const phaseLabels: Record<DeliveryPhase, string> = {
   countdown: '倒计时',
   delivering: '投递中',
   paused: '已暂停',
+  reviewing: '等待人工复核',
   completed: '已完成',
   error: '错误',
 }
@@ -39,6 +40,7 @@ const statusMessage = computed(
       <UBadge color="neutral" variant="subtle">{{ phaseLabel }}</UBadge>
       <span v-if="currentPosition">当前 {{ currentPosition }}</span>
       <span>通过 {{ runtime.counts.value.passed }}</span>
+      <span>待复核 {{ runtime.counts.value.review }}</span>
       <span>排除 {{ runtime.counts.value.excluded }}</span>
       <span v-if="runtime.counts.value.screeningErrors > 0">
         筛选错误 {{ runtime.counts.value.screeningErrors }}

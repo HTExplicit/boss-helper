@@ -16,7 +16,7 @@ vi.mock('@/composables/conf', () => ({
   useConf: () => state.conf,
 }))
 vi.mock('@/composables/useHelper', () => ({
-  VITE_VERSION: '0.6.0',
+  VITE_VERSION: '0.7.0',
   useHelper: () => state.helper,
 }))
 vi.mock('@/composables/useModel', () => ({
@@ -32,19 +32,14 @@ vi.mock('@/components/Menu/Version.vue', () => ({
   default: { template: '<div />' },
 }))
 vi.mock('@/components/ChatBox.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/JobCards.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@/components/Tabs/Workbench.vue', () => ({
+  default: { name: 'Workbench', template: '<div />' },
+}))
 vi.mock('@/components/Tabs/About.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/components/Tabs/AI.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/components/Tabs/Config.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/Tabs/Filter.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/components/Tabs/Logs.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/components/Tabs/Statistics.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/DeliveryStatus.vue', () => ({
-  default: { name: 'DeliveryStatus', template: '<div />' },
-}))
-vi.mock('@/components/Tabs/DeliveryTask.vue', () => ({
-  default: { name: 'DeliveryTask', template: '<div />' },
-}))
 vi.mock('@/components/Tabs/Settings.vue', () => ({
   default: { name: 'Settings', template: '<div />' },
 }))
@@ -55,7 +50,7 @@ const TabsStub = defineComponent({
     items: { type: Array, default: () => [] },
   },
   template:
-    '<div data-testid="tabs"><slot name="task" /><slot name="native-filter" /><slot name="settings" /><slot name="logs" /><slot name="about" /></div>',
+    '<div data-testid="tabs"><slot name="workbench" /><slot name="settings" /><slot name="logs" /><slot name="about" /></div>',
 })
 
 let App: (typeof import('@/App.vue'))['default']
@@ -92,22 +87,17 @@ beforeAll(async () => {
 })
 
 describe('App task shell', () => {
-  it('uses the 0.6 task navigation and keeps delivery status visible outside the tabs', () => {
+  it('uses the 0.7 workbench navigation without duplicated global task status', () => {
     const wrapper = shallowMount(App, {
       global: {
         stubs: {
           UApp: { template: '<div><slot /></div>' },
           UTabs: TabsStub,
-          UTooltip: true,
           UButton: true,
           UChip: { template: '<span><slot /></span>' },
-          UCheckbox: true,
           Alert: true,
           ChatBox: true,
-          JobCards: true,
-          DeliveryStatus: { template: '<div data-testid="delivery-status-stub" />' },
-          DeliveryTask: { template: '<div data-testid="delivery-task-stub" />' },
-          Filter: true,
+          Workbench: { template: '<div data-testid="workbench-stub" />' },
           Settings: { template: '<div data-testid="settings-stub" />' },
           Logs: true,
           About: true,
@@ -118,9 +108,9 @@ describe('App task shell', () => {
     const labels = (wrapper.getComponent(TabsStub).props('items') as Array<{ label: string }>).map(
       (item) => item.label,
     )
-    expect(labels).toEqual(['任务', 'BOSS筛选', '设置', '日志', '关于'])
-    expect(wrapper.find('[data-testid="delivery-status-stub"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="delivery-task-stub"]').exists()).toBe(true)
+    expect(labels).toEqual(['工作台', '设置', '日志', '关于'])
+    expect(wrapper.find('[data-testid="workbench-stub"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="delivery-status-stub"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="settings-stub"]').exists()).toBe(true)
   })
 
@@ -130,16 +120,11 @@ describe('App task shell', () => {
         stubs: {
           UApp: { template: '<div><slot /></div>' },
           UTabs: TabsStub,
-          UTooltip: true,
           UButton: true,
           UChip: { template: '<span><slot /></span>' },
-          UCheckbox: true,
           Alert: true,
           ChatBox: true,
-          JobCards: true,
-          DeliveryStatus: true,
-          DeliveryTask: true,
-          Filter: true,
+          Workbench: true,
           Settings: true,
           Logs: true,
           About: true,
