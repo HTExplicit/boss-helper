@@ -1,6 +1,6 @@
 import { reactiveComputed, watchThrottled } from '@vueuse/core'
+import { ref } from 'vue'
 
-import { ref } from '#imports'
 import { counter } from '@/message'
 import type { Statistics } from '@/types/formData'
 import { getCurDay } from '@/utils'
@@ -10,7 +10,7 @@ import { logger } from '@/utils/logger'
 export const todayKey = 'local:web-geek-job-Today'
 export const statisticsKey = 'local:web-geek-job-Statistics'
 
-export const useStatistics = () => {
+function createStatisticsStore() {
   const date = getCurDay()
 
   const todayData = reactiveComputed<Statistics>(() => {
@@ -75,4 +75,11 @@ export const useStatistics = () => {
     getStatistics,
     setStatistics,
   }
+}
+
+let statisticsStore: ReturnType<typeof createStatisticsStore> | undefined
+
+export const useStatistics = () => {
+  statisticsStore ??= createStatisticsStore()
+  return statisticsStore
 }

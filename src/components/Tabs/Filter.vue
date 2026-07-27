@@ -103,7 +103,7 @@ onUnmounted(() => {
 <template>
   <Alert
     id="tabs-filter"
-    description="此处为Boss原生筛选条件, 如果不生效跟插件无关, 也无法进行功能优化, 遇到样式错误才可反馈"
+    description="此处为 BOSS 网站原生筛选条件，仅影响网站搜索结果；插件规则请在设置中配置，并在任务页执行预筛选。"
     color="warning"
     show-icon
   />

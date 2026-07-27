@@ -2,16 +2,18 @@
 import { isPartStreaming, isToolStreaming } from '@nuxt/ui/utils/ai'
 import { getToolName, isReasoningUIPart, isTextUIPart, isToolUIPart, UIMessage } from 'ai'
 
-import { appearanceConf } from '@/composables/conf'
 import { parseFiltering } from '@/composables/useApplying/utils'
 import { useHelper } from '@/composables/useHelper'
 import { VueChatState, Message } from '@/composables/useModel'
+import { useSettings } from '@/composables/useSettings'
 
 const open = defineModel('open', { default: false })
 const following = ref(true)
 const chatMessages = useTemplateRef('chatMessages') // TODO: auto scroll
 
 const helper = useHelper()
+const settingsStore = useSettings()
+const appearance = computed(() => settingsStore.settings.appearance)
 const selectJob = ref(
   helper.chatModel.jobs.value.length > 0 ? helper.chatModel.jobs.value[0] : null,
 )
@@ -146,13 +148,13 @@ onUnmounted(() => {
 <template>
   <USlideover
     v-model:open="open"
-    :side="appearanceConf.leftChat ? 'left' : 'right'"
+    :side="appearance.leftChat ? 'left' : 'right'"
     inset
     :dismissible="false"
     :modal="false"
     :ui="{ body: 'flex flex-col overscroll-contain p-2', content: 'top-14 z-190' }"
     :style="{
-      width: `${appearanceConf.chatBoxWidth}px`,
+      width: `${appearance.chatBoxWidth}px`,
     }"
   >
     <template #header>

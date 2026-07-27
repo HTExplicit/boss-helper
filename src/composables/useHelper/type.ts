@@ -17,6 +17,11 @@ export type JobBaseData = {
 }
 
 export type JobData = JobBaseData & {
+  /** BOSS encrypted identifiers used by screening and successful-delivery dedupe. */
+  jobId: string
+  brandId: string
+  bossId: string
+  contact: boolean
   /** 工作经验要求，例如：'3-5年' */
   experienceName: string
   /** 学历要求，例如：'本科' */

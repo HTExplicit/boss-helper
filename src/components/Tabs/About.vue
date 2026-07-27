@@ -11,8 +11,14 @@
       <div class="flex items-center">
         <div class="hp-about" data-help="谢谢你的关心">
           <div data-help="愿为理想执着行，前路漫漫自铸金。">
-            作者:&#12288;
+            原作者:&#12288;
             <ULink to="https://github.com/Ocyss" target="_blank"> Ocyss_04 </ULink>
+          </div>
+          <div>
+            维护分支:&#12288;
+            <ULink to="https://github.com/z1990700333/boss-helper" target="_blank">
+              z1990700333/boss-helper
+            </ULink>
           </div>
           <div data-help="感谢每一个人的付出">
             <div>
@@ -30,8 +36,13 @@
         该脚本分为浏览器扩展和油猴脚本，两版本皆已开源
         <br />
         Github地址:
-        <ULink to="https://github.com/ocyss/boss-helper" target="_blank">
-          https://github.com/ocyss/boss-helper
+        <ULink to="https://github.com/z1990700333/boss-helper" target="_blank">
+          https://github.com/z1990700333/boss-helper
+        </ULink>
+        <br />
+        上游地址:
+        <ULink to="https://github.com/Ocyss/boss-helper" target="_blank">
+          https://github.com/Ocyss/boss-helper
         </ULink>
         <br />
         greasyfork地址:
@@ -41,18 +52,12 @@
         <br />
         <br />
         <div class="flex flex-wrap gap-2">
-          <ULink
-            to="https://gai06vrtbc0.feishu.cn/share/base/form/shrcnmEq2fxH9hM44hqEnoeaj8g"
-            target="_blank"
-          >
-            飞书反馈问卷(匿名)
+          <ULink to="https://github.com/z1990700333/boss-helper/issues" target="_blank">
+            GitHub Issues
           </ULink>
 
-          <ULink
-            to="https://gai06vrtbc0.feishu.cn/share/base/view/shrcnrg8D0cbLQc89d7Jj7AZgMc"
-            target="_blank"
-          >
-            飞书问卷结果
+          <ULink to="https://github.com/z1990700333/boss-helper/releases" target="_blank">
+            Releases
           </ULink>
         </div>
       </div>

@@ -1,17 +1,18 @@
 <script lang="ts" setup>
-import { useFavicon, useStorageAsync, useTitle } from '@vueuse/core'
-import { watch, watchEffect } from 'vue'
+import { useFavicon, useTitle } from '@vueuse/core'
+import { computed, watch, watchEffect } from 'vue'
 
 import Alert from '@/components/Alert.vue'
-import { useConf, appearanceConf } from '@/composables/conf'
+import { useSettings } from '@/composables/useSettings'
 import { useStatistics } from '@/composables/useStatistics'
 
 const title = useTitle(undefined, { observe: true })
 const { todayData } = useStatistics()
-const { formData } = useConf()
+const settings = useSettings().settings
+const appearance = computed(() => settings.appearance)
 
 watch(
-  () => appearanceConf.value.changeIcon,
+  () => appearance.value.changeIcon,
   (v) => {
     if (!v) {
       return
@@ -22,7 +23,7 @@ watch(
 )
 
 watch(
-  () => appearanceConf.value.hideHeader,
+  () => appearance.value.hideHeader,
   (val) => {
     const h = document.getElementById('header')
     if (!h) return
@@ -33,13 +34,13 @@ watch(
 let dynamicTitle: ReturnType<typeof watchEffect> | null = null
 
 watch(
-  () => appearanceConf.value.dynamicTitle,
+  () => appearance.value.dynamicTitle,
   (val) => {
     if (!val) {
       dynamicTitle?.stop()
     } else {
       dynamicTitle = watchEffect(() => {
-        title.value = `${todayData.success}/${formData.deliveryLimit.value} - 在线计算器`
+        title.value = `${todayData.success}/${settings.delivery.limit} - 在线计算器`
       })
     }
   },
@@ -48,7 +49,7 @@ watch(
 let ticking = false
 
 watch(
-  () => appearanceConf.value.blurCard,
+  () => appearance.value.blurCard,
   (val) => {
     const host = document.querySelector('boss-helper-job')?.shadowRoot?.host
     if (!host) return
@@ -81,7 +82,7 @@ watch(
 )
 
 watch(
-  () => appearanceConf.value.listSink,
+  () => appearance.value.listSink,
   (val) => {
     const h = document.getElementById('boss-helper-job-warp')
     if (!h) return
@@ -99,17 +100,17 @@ watch(
         type="success"
         description="此处提供一些便捷的外观调整功能。目前出于开发阶段, 暂无帮助文档，自行探索. 自动保存"
       />
-      <UCheckbox v-model="appearanceConf.hideHeader" label="隐藏头" />
-      <UCheckbox v-model="appearanceConf.changeIcon" label="更换图标" />
-      <UCheckbox v-model="appearanceConf.dynamicTitle" label="动态标题" />
-      <UCheckbox v-model="appearanceConf.blurCard" label="模糊卡片" />
-      <UCheckbox v-model="appearanceConf.listSink" label="列表下沉" />
-      <UCheckbox v-model="appearanceConf.leftChat" label="左侧聊天" />
-      <UCheckbox v-model="appearanceConf.defaultShowChatBox" label="默认显示聊天框" />
+      <USwitch v-model="appearance.hideHeader" label="隐藏头" />
+      <USwitch v-model="appearance.changeIcon" label="更换图标" />
+      <USwitch v-model="appearance.dynamicTitle" label="动态标题" />
+      <USwitch v-model="appearance.blurCard" label="模糊卡片" />
+      <USwitch v-model="appearance.listSink" label="列表下沉" />
+      <USwitch v-model="appearance.leftChat" label="左侧聊天" />
+      <USwitch v-model="appearance.defaultShowChatBox" label="默认显示聊天框" />
     </div>
     <UFormField label="内容偏移">
       <UInputNumber
-        v-model="appearanceConf.contentOffset"
+        v-model="appearance.contentOffset"
         :step="0.5"
         :min="0"
         :max="30"
@@ -119,7 +120,7 @@ watch(
     </UFormField>
     <UFormField label="聊天框宽度">
       <UInputNumber
-        v-model="appearanceConf.chatBoxWidth"
+        v-model="appearance.chatBoxWidth"
         :step="10"
         :min="200"
         :max="1500"

@@ -7,8 +7,10 @@ import { useConf } from '@/composables/conf'
 import { DeliveryWorkflow } from '@/composables/useApplying'
 import type { BossHelperError } from '@/composables/useApplying/deliverError'
 import { TaskResult, WorkflowData } from '@/composables/useApplying/type'
+import type { DeliveryRuntime } from '@/composables/useDeliveryRuntime'
 import { useModel } from '@/composables/useModel'
 import { ChatModel } from '@/composables/useModel'
+import { useSettings } from '@/composables/useSettings'
 import { FormDataInput } from '@/types/formData'
 
 import { initNetConf, NetConf } from './netConf'
@@ -23,6 +25,7 @@ export abstract class HelperContext<C extends HelperContext<C, T, S>, T, S> {
 
   chatModel: ChatModel
   workflow: DeliveryWorkflow<C, T, S> | null = null
+  deliveryRuntime!: DeliveryRuntime
   workflowRunning = computed(() => this.workflow?.status.value === 'running')
   jobResultMaps: Reactive<Map<string, TaskResult>>
 
@@ -127,7 +130,7 @@ export abstract class HelperContext<C extends HelperContext<C, T, S>, T, S> {
     },
   ) {
     const toast = useToast()
-    if (this.conf.formData.notification.value && document.visibilityState !== 'visible') {
+    if (useSettings().settings.delivery.notifications && document.visibilityState !== 'visible') {
       await notification(msg, opt?.notification)
     }
     toast.add({

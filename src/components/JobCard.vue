@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 
 import { JobStatus } from '@/composables/useApplying/type'
 import { JobData, useHelper } from '@/composables/useHelper'
@@ -14,6 +14,8 @@ const props = defineProps<{
 const jobResult = computed(() => {
   return helper.jobResultMaps.get(props.job.key)
 })
+
+const filterDecision = computed(() => helper.deliveryRuntime?.decisionFor(props.job.key) ?? null)
 
 const stateMaps: Record<JobStatus, string> = {
   pending: '#CECECE',
@@ -85,6 +87,14 @@ function getActiveTimeType(job: JobData): 'success' | 'warning' | 'error' {
     <h3 class="card-salary">
       {{ job.salary }}
     </h3>
+    <div
+      v-if="filterDecision"
+      data-testid="filter-decision"
+      class="border-y border-default py-2 text-xs text-warning break-words"
+    >
+      <strong>{{ filterDecision.ruleName }}</strong>
+      <span class="ml-1">{{ filterDecision.reason }}</span>
+    </div>
     <div
       v-show="showDescription"
       class="card-content"

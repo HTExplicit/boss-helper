@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import type { ComponentPublicInstance } from 'vue'
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import JobCard from '@/components/JobCard.vue'
 import { useHelper } from '@/composables/useHelper'
@@ -10,6 +10,9 @@ const following = ref(true)
 
 const cards = ref<HTMLDivElement>()
 const helper = useHelper()
+const visibleJobs = computed(
+  () => helper.deliveryRuntime?.visibleJobs.value ?? helper.jobList.value,
+)
 
 function onWheel(e: any) {
   e.preventDefault()
@@ -58,7 +61,7 @@ watch(
   <div style="order: -1" class="boss-helper-card relative">
     <div ref="cards" class="card-grid" @wheel.stop="onWheel">
       <JobCard
-        v-for="job in helper.jobList.value"
+        v-for="job in visibleJobs"
         :ref="
           (ref) => {
             jobSetRef[job.key] = ref

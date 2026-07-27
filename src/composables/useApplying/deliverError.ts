@@ -44,3 +44,10 @@ export class RateLimitError extends BossHelperError {
     this.name = '操作频繁'
   }
 }
+
+export class UnknownDeliveryResultError extends BossHelperError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, 'danger', options)
+    this.name = '投递结果未知'
+  }
+}

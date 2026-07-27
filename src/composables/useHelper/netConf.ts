@@ -1,35 +1,12 @@
-import { AlertProps } from '@nuxt/ui'
-import { Toast } from '@nuxt/ui/runtime/composables/useToast.js'
-
 import { counter } from '@/message'
+import {
+  loadNetConf,
+  type NetConf,
+  type NotificationAlert,
+  type NotificationNotification,
+} from '@/services/netConf'
 
-export interface NetConf {
-  version: string
-  version_description?: string
-  notification: (NotificationAlert | NotificationNotification)[]
-  store?: Record<string, [string, string, string]>
-  price_info?: {
-    signedKey: number
-    account: number
-    update_time: string
-  }
-  feedback: string
-}
-
-export interface NotificationAlert {
-  key: string
-  type: 'alert'
-  data: AlertProps
-}
-
-export interface NotificationNotification {
-  key: string
-  type: 'notification'
-  data: Partial<Toast> & {
-    url?: string
-    duration?: number
-  }
-}
+export type { NetConf, NotificationAlert, NotificationNotification } from '@/services/netConf'
 const netNotificationMap = new Map<string, boolean>()
 
 async function netNotification(
@@ -55,15 +32,14 @@ async function netNotification(
         )
       },
       onClick() {
-        item.data.url ?? window.open(item.data.url)
+        if (item.data.url) window.open(item.data.url)
       },
     })
   }
 }
 
 export async function initNetConf() {
-  const response = await fetch('https://testingcf.jsdelivr.net/gh/Ocyss/boss-helper/net-conf.json')
-  const data: NetConf = await response.json()
+  const data = await loadNetConf()
   const now = Date.now()
   for (const item of data.notification) {
     void netNotification(item, now)

@@ -308,7 +308,7 @@ const testModelRef = useTemplateRef('testModel')
       <div v-pre>
         使用 {{}} 来渲染变量。
         <ULink
-          to="https://github.com/Ocyss/boss-helper/blob/master/src/types/bossData.d.ts"
+          to="https://github.com/z1990700333/boss-helper/blob/main/src/types/bossData.d.ts"
           target="_blank"
         >
           变量表

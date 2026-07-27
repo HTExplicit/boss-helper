@@ -95,8 +95,8 @@ const container = ref<HTMLDivElement>()
           <br />
           Github开源地址:
 
-          <ULink to="https://github.com/ocyss/boss-helper" target="_blank"
-            >https://github.com/ocyss/boss-helper
+          <ULink to="https://github.com/z1990700333/boss-helper" target="_blank"
+            >https://github.com/z1990700333/boss-helper
           </ULink>
         </template>
         <template #footer>

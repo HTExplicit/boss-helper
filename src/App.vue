@@ -4,33 +4,34 @@ import { useRafFn } from '@vueuse/core'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 
 import ChatBox from '@/components/ChatBox.vue'
+import DeliveryStatus from '@/components/DeliveryStatus.vue'
 import JobCards from '@/components/JobCards.vue'
 import Version from '@/components/Menu/Version.vue'
 import About from '@/components/Tabs/About.vue'
-import Ai from '@/components/Tabs/AI.vue'
-import Config from '@/components/Tabs/Config.vue'
+import DeliveryTask from '@/components/Tabs/DeliveryTask.vue'
 import Filter from '@/components/Tabs/Filter.vue'
 import Logs from '@/components/Tabs/Logs.vue'
-import Statistics from '@/components/Tabs/Statistics.vue'
-import { useConf, appearanceConf } from '@/composables/conf'
+import Settings from '@/components/Tabs/Settings.vue'
+import { useConf } from '@/composables/conf'
 import { useModel } from '@/composables/useModel'
-import { useStatistics } from '@/composables/useStatistics'
+import { useSettings } from '@/composables/useSettings'
 
 import { useHelper, VITE_VERSION } from './composables/useHelper'
 
 const model = useModel()
-const { todayData } = useStatistics()
 const conf = useConf()
 const helper = useHelper()
+const { todayData } = helper.statistics
+const settingsStore = useSettings()
+const appearance = computed(() => settingsStore.settings.appearance)
 
 const items = computed<TabsItem[]>(() => {
   const configs = [
-    { slot: 'statistics', label: '统计', help: '失败是成功她妈' },
-    { slot: 'filter', label: '筛选' },
-    { slot: 'config', label: '配置', help: '好好看，好好学' },
-    { slot: 'ai', label: 'AI', help: 'AI时代，脚本怎么能落伍!' },
+    { slot: 'task', label: '任务' },
+    { slot: 'native-filter', label: 'BOSS筛选' },
+    { slot: 'settings', label: '设置' },
     { slot: 'logs', label: '日志', help: '反正你也不看' },
-    { slot: 'about', label: '关于&赞赏', help: '项目是写不完美的,但总要去追求完美' },
+    { slot: 'about', label: '关于', help: '项目是写不完美的,但总要去追求完美' },
   ] satisfies (TabsItem | boolean | null | undefined | '')[]
 
   return configs.filter((item) => !!item) as TabsItem[]
@@ -109,13 +110,14 @@ const updateOverlay = () => {
 
 const { pause, resume } = useRafFn(updateOverlay, { immediate: false })
 
-const chatOpen = ref(appearanceConf.value.defaultShowChatBox)
+const chatOpen = ref(appearance.value.defaultShowChatBox)
 
 onMounted(() => {
   root = (container.value?.getRootNode() as ShadowRoot) ?? document
   void conf.confInit()
+  void settingsStore.init()
   void model.initModel()
-  chatOpen.value = appearanceConf.value.defaultShowChatBox
+  chatOpen.value = appearance.value.defaultShowChatBox
 })
 
 function tagOpen(url: string) {
@@ -150,12 +152,12 @@ function onPointerMove(ev: PointerEvent) {
     class="shadow-wrapper w-284 max-w-284 min-w-284 m-10 mx-auto mb-24"
     :style="{
       marginRight:
-        appearanceConf.leftChat && appearanceConf.contentOffset != 25
-          ? `${appearanceConf.contentOffset}%`
+        appearance.leftChat && appearance.contentOffset != 25
+          ? `${appearance.contentOffset}%`
           : undefined,
       marginLeft:
-        !appearanceConf.leftChat && appearanceConf.contentOffset != 25
-          ? `${appearanceConf.contentOffset}%`
+        !appearance.leftChat && appearance.contentOffset != 25
+          ? `${appearance.contentOffset}%`
           : undefined,
     }"
     ref="container"
@@ -184,14 +186,14 @@ function onPointerMove(ev: PointerEvent) {
       >
         <div class="rounded-xl pt-3 pb-6 px-4 bg-default flex flex-col">
           <div class="flex gap-2 items-center">
-            <span class="text-xl">{{ !appearanceConf.hideHeader ? 'Boss-Helper' : 'Helper' }}</span>
+            <span class="text-xl">{{ !appearance.hideHeader ? 'Boss-Helper' : 'Helper' }}</span>
             <UChip :show="isDot">
               <UButton color="primary" variant="subtle" @click="openStore" size="xs">
                 v{{ VITE_VERSION }} {{ isDot ? ' 有更新' : '' }}
               </UButton>
             </UChip>
             <span v-if="todayData.total > 0" style="margin-right: 15px">
-              今日投递: {{ todayData.success }}/{{ conf.formData.deliveryLimit.value }}
+              今日投递: {{ todayData.success }}/{{ settingsStore.settings.delivery.limit }}
             </span>
             <span v-if="helper.workflow && helper.workflow.total.value > 0">
               当前页面处理: {{ helper.workflow.current.value + 1 }}/{{
@@ -210,6 +212,7 @@ function onPointerMove(ev: PointerEvent) {
               <Alert :id="`netConf-${item.key}`" v-bind="item.data" />
             </template>
           </div>
+          <DeliveryStatus />
           <UTabs
             data-help="no-help"
             :items="items"
@@ -217,14 +220,13 @@ function onPointerMove(ev: PointerEvent) {
             :ui="{ list: 'items-center' }"
             :unmount-on-hide="false"
           >
-            <template #statistics>
-              <Statistics />
+            <template #task>
+              <DeliveryTask />
             </template>
-            <template #filter>
+            <template #native-filter>
               <Filter />
             </template>
-            <template #config><Config /></template>
-            <template #ai><Ai /></template>
+            <template #settings><Settings /></template>
             <template #logs><Logs /></template>
             <template #about><About /></template>
             <template #list-trailing>

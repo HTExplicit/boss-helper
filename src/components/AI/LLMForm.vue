@@ -1,5 +1,4 @@
 <script lang="ts" setup>
-import { InputMenuItem } from '@nuxt/ui'
 import { reactive } from 'vue'
 
 import LLMFormItem from '@/components/AI/LLMFormItem.vue'
@@ -45,7 +44,21 @@ async function getIconGroups() {
   return result
 }
 
-const iconGroups = ref<InputMenuItem[]>([])
+interface IconMenuItem {
+  label: string
+  value: string
+  avatar: {
+    src: string
+    alt: string
+    loading: 'lazy'
+  }
+}
+
+const iconGroups = ref<IconMenuItem[]>([])
+
+function createIcon(value: string): void {
+  formData.value.avatar = value
+}
 
 onMounted(() => {
   getIconGroups().then((groups) => {
@@ -88,11 +101,7 @@ onMounted(() => {
             }"
             valueKey="value"
             createItem
-            @create="
-              (x) => {
-                formData['avatar'] = x
-              }
-            "
+            @create="createIcon"
           />
         </UFormField>
       </div>

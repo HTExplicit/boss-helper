@@ -1,0 +1,730 @@
+import { computed, ref, watch, type Ref } from 'vue'
+
+import type { JobData } from '@/composables/useHelper'
+import type { useSettings } from '@/composables/useSettings'
+import {
+  DeliverySession,
+  deliverJobOnce,
+  type DeliveryFailureKind,
+  type DeliveryPhase,
+  type DeliverySessionSnapshot,
+} from '@/domain/delivery'
+import {
+  isScreeningSnapshotCurrent,
+  screenAdvancedJobs,
+  screenBasicJobs,
+  type AdvancedScreeningOptions,
+  type FilterDecision,
+  type ScreeningJob,
+  type ScreeningJobDetails,
+  type ScreeningSnapshot,
+} from '@/domain/filtering'
+import type { SettingsStorage } from '@/domain/settings'
+
+type SettingsStore = ReturnType<typeof useSettings>
+
+export interface DeliveryRuntimeAdapter {
+  accountId(): string
+  deliveredToday?(): number
+  jobs: Ref<JobData[]>
+  storage: SettingsStorage
+  settingsStore: SettingsStore
+  loadDetails(job: JobData): Promise<ScreeningJobDetails>
+  loadNextPage?(waitSeconds: number): Promise<boolean>
+  postDelivery(job: JobData): Promise<{ code?: number }>
+  classifyError(error: unknown): DeliveryFailureKind
+  evaluateMap?: AdvancedScreeningOptions['evaluateMap']
+  evaluateAi?: AdvancedScreeningOptions['evaluateAi']
+  onStart?(job: JobData): Promise<void> | void
+  onSuccess?(job: JobData): Promise<void> | void
+  onFailure?(job: JobData, error: unknown): Promise<void> | void
+  onPhaseChange?(phase: DeliveryPhase, snapshot: DeliverySessionSnapshot): Promise<void> | void
+}
+
+function delay(seconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, seconds) * 1000))
+}
+
+function toScreeningJob(job: JobData): ScreeningJob {
+  return {
+    key: job.key,
+    jobId: job.jobId,
+    brandId: job.brandId,
+    bossId: job.bossId,
+    contact: job.contact,
+    jobName: job.jobName,
+    companyName: job.brand.name,
+    salary: job.salary,
+    companySize: job.brand.scale,
+    experience: job.experienceName,
+    education: job.degreeName,
+    industry: job.brand.industry,
+    financingStage: job.brand.stageName ?? '',
+    skills: job.skills,
+    benefits: job.welfareList ?? [],
+    recruiterOnline: job.boss.isOnline ?? false,
+    recruiterTitle: job.boss.title,
+    isHeadhunter: job.boss.isHeadhunter ?? false,
+    coordinates: job.addressCoords,
+  }
+}
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+class ScreeningInvalidatedError extends Error {
+  constructor() {
+    super('筛选期间岗位或配置已变化，结果已失效')
+  }
+}
+
+export class DeliveryRuntime {
+  readonly phase = ref<DeliveryPhase>('idle')
+  readonly screening = ref<ScreeningSnapshot | null>(null)
+  readonly sessionSnapshot = ref<DeliverySessionSnapshot | null>(null)
+  readonly confirmationOpen = ref(false)
+  readonly error = ref<string | null>(null)
+  readonly running = ref(false)
+
+  private session: DeliverySession | null = null
+  private countdownTimer: ReturnType<typeof setInterval> | null = null
+  private restored = false
+  private lastSessionPhase: DeliveryPhase | null = null
+  private deliveryRequestInFlight = false
+  private pendingPauseReason: string | null = null
+  private pendingTerminationReason: string | null = null
+  private continuationCancelled = false
+  private continuationInvalidated = false
+  private clearRequested = false
+  private persistenceGeneration = 0
+  private screeningOperationGeneration = 0
+  private screeningPersistence: Promise<void> = Promise.resolve()
+  private sessionPersistence: Promise<void> = Promise.resolve()
+
+  readonly counts = computed(() => ({
+    passed: this.screening.value?.statistics.pass ?? 0,
+    excluded: this.screening.value?.statistics.exclude ?? 0,
+    screeningErrors: this.screening.value?.statistics.error ?? 0,
+    succeeded: this.sessionSnapshot.value?.successCount ?? 0,
+    failed: this.sessionSnapshot.value?.failureCount ?? 0,
+  }))
+
+  readonly remainingDeliveryAllowance = computed(() =>
+    Math.max(
+      0,
+      Math.trunc(
+        this.adapter.settingsStore.settings.delivery.limit - (this.adapter.deliveredToday?.() ?? 0),
+      ),
+    ),
+  )
+
+  readonly visibleJobs = computed(() => {
+    const snapshot = this.screening.value
+    if (!snapshot || this.adapter.settingsStore.settings.filter.showExcluded) {
+      return this.adapter.jobs.value
+    }
+    return this.adapter.jobs.value.filter((job) => snapshot.results[job.key] === 'pass')
+  })
+
+  readonly canStartScreening = computed(
+    () =>
+      this.adapter.settingsStore.canScreen.value &&
+      !['screening', 'confirming', 'countdown', 'delivering'].includes(this.phase.value),
+  )
+
+  readonly canStartDelivery = computed(() => {
+    const snapshot = this.screening.value
+    return (
+      snapshot != null &&
+      snapshot.stage === 'advanced' &&
+      snapshot.statistics.pass > 0 &&
+      snapshot.statistics.error === 0 &&
+      this.remainingDeliveryAllowance.value > 0 &&
+      isScreeningSnapshotCurrent(
+        snapshot,
+        this.adapter.accountId(),
+        this.adapter.settingsStore.settings,
+        this.jobs(),
+      ) &&
+      this.phase.value === 'ready'
+    )
+  })
+
+  constructor(private readonly adapter: DeliveryRuntimeAdapter) {
+    watch(
+      () => this.adapter.settingsStore.settings.revision,
+      () => {
+        if (!this.adapter.settingsStore.initialized.value) return
+        this.screeningOperationGeneration += 1
+        if (this.phase.value === 'screening') {
+          if (this.session) this.invalidateContinuation()
+          return
+        }
+        if (this.phase.value === 'delivering' || this.phase.value === 'countdown') {
+          this.pauseForInvalidation()
+        }
+        void this.refreshBasic().catch((error) => {
+          this.error.value = error instanceof Error ? error.message : String(error)
+          this.phase.value = 'error'
+        })
+      },
+    )
+  }
+
+  decisionFor(jobKey: string): FilterDecision | null {
+    const decisions = this.screening.value?.decisions[jobKey] ?? []
+    return [...decisions].reverse().find((item) => item.result !== 'pass') ?? null
+  }
+
+  async handleJobsChanged(): Promise<void> {
+    await this.adapter.settingsStore.init()
+    if (!this.restored) {
+      this.restored = true
+      await this.restore()
+    }
+    await this.refreshBasic()
+  }
+
+  async refreshBasic(): Promise<ScreeningSnapshot> {
+    await this.adapter.settingsStore.init()
+    const accountId = this.adapter.accountId()
+    const [companies, hrs] = await Promise.all([
+      this.adapter.storage.get<Record<string, string[]>>('local:boss-helper:dedupe:company:v2'),
+      this.adapter.storage.get<Record<string, string[]>>('local:boss-helper:dedupe:hr:v2'),
+    ])
+    const jobs = this.jobs()
+    const basic = screenBasicJobs(accountId, this.adapter.settingsStore.settings, jobs, {
+      deliveredBrandIds: new Set(companies?.[accountId] ?? []),
+      deliveredBossIds: new Set(hrs?.[accountId] ?? []),
+    })
+
+    if (
+      !this.screening.value ||
+      !isScreeningSnapshotCurrent(
+        this.screening.value,
+        accountId,
+        this.adapter.settingsStore.settings,
+        jobs,
+      )
+    ) {
+      this.screening.value = basic
+      if (!['delivering', 'paused', 'countdown', 'confirming'].includes(this.phase.value)) {
+        this.phase.value = 'idle'
+      }
+      await this.persistScreening()
+    }
+    return basic
+  }
+
+  async preScreen(): Promise<void> {
+    if (!this.canStartScreening.value) {
+      throw new Error('配置尚未保存或存在错误，暂时不能预筛选')
+    }
+    this.phase.value = 'screening'
+    this.error.value = null
+    const operationGeneration = this.screeningOperationGeneration
+    try {
+      const advanced = await this.screenCurrentPage(operationGeneration)
+      this.phase.value = advanced.statistics.error > 0 ? 'error' : 'ready'
+      this.error.value =
+        advanced.statistics.error > 0 ? '预筛选存在错误，请检查岗位原因和筛选配置' : null
+    } catch (caught) {
+      if (caught instanceof ScreeningInvalidatedError) {
+        if (this.isCacheCleared()) return
+        this.phase.value = 'error'
+        this.error.value = caught.message
+        return
+      }
+      throw caught
+    }
+  }
+
+  private async screenCurrentPage(operationGeneration: number): Promise<ScreeningSnapshot> {
+    const basic = await this.refreshBasic()
+    const jobs = this.jobs()
+    const byKey = new Map(this.adapter.jobs.value.map((job) => [job.key, job]))
+    const advanced = await screenAdvancedJobs(basic, this.adapter.settingsStore.settings, jobs, {
+      loadDetails: async (job) => {
+        const source = byKey.get(job.key)
+        if (!source) throw new Error('岗位已从当前列表移除')
+        return this.adapter.loadDetails(source)
+      },
+      evaluateMap: this.adapter.evaluateMap,
+      evaluateAi: this.adapter.evaluateAi,
+    })
+    if (
+      operationGeneration !== this.screeningOperationGeneration ||
+      this.clearRequested ||
+      !isScreeningSnapshotCurrent(
+        advanced,
+        this.adapter.accountId(),
+        this.adapter.settingsStore.settings,
+        this.jobs(),
+      )
+    ) {
+      throw new ScreeningInvalidatedError()
+    }
+    this.screening.value = advanced
+    await this.persistScreening()
+    if (operationGeneration !== this.screeningOperationGeneration || this.clearRequested) {
+      throw new ScreeningInvalidatedError()
+    }
+    return advanced
+  }
+
+  requestDelivery(): void {
+    if (!this.canStartDelivery.value || !this.screening.value) {
+      throw new Error('当前没有可用且未失效的预筛选结果')
+    }
+    this.session = DeliverySession.create(
+      this.screening.value,
+      this.adapter.settingsStore.settings.delivery.maxConsecutiveFailures,
+      this.remainingDeliveryAllowance.value,
+    )
+    this.continuationCancelled = false
+    this.continuationInvalidated = false
+    this.session.requestConfirmation()
+    this.confirmationOpen.value = true
+    this.syncSession()
+  }
+
+  cancelConfirmation(): void {
+    this.session?.cancelConfirmation()
+    this.confirmationOpen.value = false
+    this.syncSession()
+  }
+
+  confirmDelivery(): void {
+    if (!this.session) throw new Error('投递会话不存在')
+    if (!this.isSessionScreeningCurrent()) {
+      throw new Error('筛选结果已失效，请重新预筛选后开始新的投递任务')
+    }
+    this.confirmationOpen.value = false
+    this.session.confirm(this.adapter.settingsStore.settings.delivery.countdownSeconds)
+    this.syncSession()
+    if (this.phase.value === 'countdown') {
+      this.startCountdown()
+    } else {
+      void this.runLoop()
+    }
+  }
+
+  cancelCountdown(): void {
+    if (!this.session) return
+    this.clearCountdown()
+    this.session.cancelCountdown()
+    this.syncSession()
+  }
+
+  pause(): void {
+    if (!this.session) return
+    this.clearCountdown()
+    if (this.deliveryRequestInFlight) {
+      this.pendingPauseReason = '用户暂停'
+      return
+    }
+    this.session.pause('用户暂停')
+    this.syncSession()
+  }
+
+  resume(): void {
+    if (!this.session) return
+    if (!this.isSessionScreeningCurrent()) {
+      throw new Error('筛选结果已失效，请重新预筛选后开始新的投递任务')
+    }
+    this.session.resume()
+    this.syncSession()
+    void this.runLoop()
+  }
+
+  terminate(): void {
+    this.clearCountdown()
+    if (!this.session) return
+    this.continuationCancelled = true
+    if (this.deliveryRequestInFlight) {
+      this.pendingTerminationReason = '用户终止'
+      return
+    }
+    this.session.terminate()
+    this.syncSession()
+  }
+
+  async clearCachedState(): Promise<void> {
+    this.clearRequested = true
+    this.continuationCancelled = true
+    this.pendingPauseReason = null
+    this.pendingTerminationReason = '筛选与任务缓存已清理'
+    this.clearCountdown()
+    this.persistenceGeneration += 1
+    this.screeningOperationGeneration += 1
+    await this.removeCachedState()
+    if (!this.running.value && !this.deliveryRequestInFlight) {
+      await this.finishClearingCachedState()
+    }
+  }
+
+  private async removeCachedState(): Promise<void> {
+    await Promise.all([
+      this.adapter.storage.remove(this.screeningKey()),
+      this.adapter.storage.remove(this.sessionKey()),
+    ])
+  }
+
+  private async finishClearingCachedState(): Promise<void> {
+    this.persistenceGeneration += 1
+    this.session = null
+    this.screening.value = null
+    this.sessionSnapshot.value = null
+    this.confirmationOpen.value = false
+    this.phase.value = 'idle'
+    this.error.value = null
+    this.pendingPauseReason = null
+    this.pendingTerminationReason = null
+    this.continuationInvalidated = false
+    await this.removeCachedState()
+    this.clearRequested = false
+  }
+
+  private pauseForInvalidation(): void {
+    this.clearCountdown()
+    if (!this.session) return
+    if (this.session.snapshot.phase === 'completed') {
+      if (this.canContinueToNextPage()) this.invalidateContinuation()
+      return
+    }
+    if (this.deliveryRequestInFlight) {
+      this.pendingPauseReason = '配置已变化，旧筛选结果已失效'
+      return
+    }
+    this.session.pause('配置已变化，旧筛选结果已失效')
+    this.syncSession()
+  }
+
+  private isSessionScreeningCurrent(): boolean {
+    if (!this.session || !this.screening.value || this.screening.value.stage !== 'advanced') {
+      return false
+    }
+    return (
+      this.session.snapshot.screeningFingerprint ===
+        `${this.screening.value.configFingerprint}:${this.screening.value.jobFingerprint}` &&
+      isScreeningSnapshotCurrent(
+        this.screening.value,
+        this.adapter.accountId(),
+        this.adapter.settingsStore.settings,
+        this.jobs(),
+      )
+    )
+  }
+
+  private applyPendingControl(): void {
+    if (!this.session) return
+    const terminationReason = this.pendingTerminationReason
+    const pauseReason = this.pendingPauseReason
+    this.pendingTerminationReason = null
+    this.pendingPauseReason = null
+
+    if (terminationReason) {
+      this.session.terminate(terminationReason)
+    } else if (pauseReason) {
+      if (this.session.snapshot.phase === 'delivering') {
+        this.session.pause(pauseReason)
+      } else if (this.session.snapshot.phase === 'completed' && this.canContinueToNextPage()) {
+        this.invalidateContinuation()
+      }
+    }
+  }
+
+  private invalidateContinuation(): void {
+    this.continuationCancelled = true
+    this.continuationInvalidated = true
+  }
+
+  private jobs(): ScreeningJob[] {
+    return this.adapter.jobs.value.map(toScreeningJob)
+  }
+
+  private isCacheCleared(): boolean {
+    return this.screening.value == null && this.phase.value === 'idle'
+  }
+
+  private canContinueToNextPage(): boolean {
+    return (
+      this.adapter.loadNextPage != null &&
+      !this.continuationCancelled &&
+      this.remainingDeliveryAllowance.value > 0
+    )
+  }
+
+  private shouldDeferCompletion(): boolean {
+    return this.continuationInvalidated || this.canContinueToNextPage()
+  }
+
+  private async continueToNextPage(): Promise<'continued' | 'finished' | 'error'> {
+    if (this.continuationInvalidated) return this.failInvalidatedContinuation()
+    if (!this.session || !this.canContinueToNextPage() || !this.adapter.loadNextPage) {
+      return 'finished'
+    }
+
+    while (this.session.snapshot.phase === 'completed' && this.canContinueToNextPage()) {
+      this.phase.value = 'screening'
+      this.error.value = null
+      let hasMore: boolean
+      try {
+        hasMore = await this.adapter.loadNextPage(
+          this.adapter.settingsStore.settings.delivery.pageWaitSeconds,
+        )
+      } catch (caught) {
+        this.phase.value = 'error'
+        this.error.value = `加载下一页失败：${caught instanceof Error ? caught.message : String(caught)}`
+        return 'error'
+      }
+      if (this.clearRequested) {
+        await this.finishClearingCachedState()
+        return 'finished'
+      }
+      if (this.continuationInvalidated) return this.failInvalidatedContinuation()
+      if (!hasMore || this.continuationCancelled) return 'finished'
+
+      let advanced: ScreeningSnapshot
+      try {
+        advanced = await this.screenCurrentPage(this.screeningOperationGeneration)
+      } catch (caught) {
+        if (this.clearRequested) {
+          await this.finishClearingCachedState()
+          return 'finished'
+        }
+        this.continuationCancelled = true
+        this.phase.value = 'error'
+        this.error.value =
+          caught instanceof ScreeningInvalidatedError
+            ? caught.message
+            : `下一页预筛选失败：${caught instanceof Error ? caught.message : String(caught)}`
+        return 'error'
+      }
+      if (this.clearRequested) {
+        await this.finishClearingCachedState()
+        return 'finished'
+      }
+      if (advanced.statistics.error > 0) {
+        this.phase.value = 'error'
+        this.error.value = '下一页预筛选存在错误，任务已停止'
+        return 'error'
+      }
+      const added = this.session.continueWith(advanced, this.remainingDeliveryAllowance.value)
+      if (added > 0) {
+        this.syncSession()
+        return 'continued'
+      }
+    }
+    return 'finished'
+  }
+
+  private failInvalidatedContinuation(): 'error' {
+    this.phase.value = 'error'
+    this.error.value = new ScreeningInvalidatedError().message
+    return 'error'
+  }
+
+  private async runLoop(): Promise<void> {
+    if (!this.session || this.running.value) return
+    this.running.value = true
+    try {
+      while (this.session) {
+        if (this.clearRequested) {
+          await this.finishClearingCachedState()
+          break
+        }
+        while (this.session?.snapshot.phase === 'delivering') {
+          if (this.clearRequested) {
+            await this.finishClearingCachedState()
+            break
+          }
+          const key = this.session.snapshot.currentJobKey
+          const job = this.adapter.jobs.value.find((item) => item.key === key)
+          if (!job) {
+            this.session.recordFailure('ordinary', '岗位已从当前列表移除')
+            this.syncSession({ deferCompletion: this.shouldDeferCompletion() })
+            continue
+          }
+
+          try {
+            await this.adapter.onStart?.(job)
+          } catch (caught) {
+            if (this.clearRequested) {
+              await this.finishClearingCachedState()
+              break
+            }
+            if (this.session.snapshot.phase !== 'delivering') break
+            const kind = this.adapter.classifyError(caught)
+            const message = caught instanceof Error ? caught.message : String(caught)
+            this.session.recordFailure(kind, message)
+            this.syncSession({ deferCompletion: this.shouldDeferCompletion() })
+            await this.adapter.onFailure?.(job, caught)
+            continue
+          }
+          if (this.clearRequested) {
+            await this.finishClearingCachedState()
+            break
+          }
+          if (this.session.snapshot.phase !== 'delivering') break
+
+          let deliveryError: unknown = null
+          this.deliveryRequestInFlight = true
+          try {
+            await deliverJobOnce(job, this.adapter.accountId(), this.adapter.storage, () =>
+              this.adapter.postDelivery(job),
+            )
+            this.session.recordSuccess()
+          } catch (caught) {
+            deliveryError = caught
+            const kind = this.adapter.classifyError(caught)
+            const message = caught instanceof Error ? caught.message : String(caught)
+            this.session.recordFailure(kind, message)
+          } finally {
+            this.deliveryRequestInFlight = false
+          }
+          this.applyPendingControl()
+          if (!this.clearRequested) {
+            this.syncSession({ deferCompletion: this.shouldDeferCompletion() })
+            await this.persistSession()
+          }
+
+          if (deliveryError == null) {
+            await this.adapter.onSuccess?.(job)
+          } else {
+            await this.adapter.onFailure?.(job, deliveryError)
+          }
+          if (this.clearRequested) {
+            await this.finishClearingCachedState()
+            break
+          }
+          if (this.session?.snapshot.phase === 'delivering') {
+            await delay(this.adapter.settingsStore.settings.delivery.intervalSeconds)
+          }
+        }
+
+        if (!this.session || this.session.snapshot.phase !== 'completed') break
+        const continuation = await this.continueToNextPage()
+        if (continuation === 'continued') continue
+        if (continuation === 'finished') this.syncSession()
+        break
+      }
+    } finally {
+      this.running.value = false
+    }
+  }
+
+  private startCountdown(): void {
+    this.clearCountdown()
+    this.countdownTimer = setInterval(() => {
+      if (!this.session || this.session.snapshot.phase !== 'countdown') {
+        this.clearCountdown()
+        return
+      }
+      this.session.tickCountdown()
+      this.syncSession()
+      if (this.phase.value === 'delivering') {
+        this.clearCountdown()
+        void this.runLoop()
+      }
+    }, 1000)
+  }
+
+  private clearCountdown(): void {
+    if (this.countdownTimer) clearInterval(this.countdownTimer)
+    this.countdownTimer = null
+  }
+
+  private syncSession({ deferCompletion = false }: { deferCompletion?: boolean } = {}): void {
+    if (!this.session || this.clearRequested) return
+    this.sessionSnapshot.value = clone(this.session.snapshot)
+    if (deferCompletion && this.session.snapshot.phase === 'completed') {
+      this.phase.value = 'delivering'
+      this.error.value = null
+      void this.persistSession()
+      return
+    }
+    this.phase.value = this.session.snapshot.phase
+    this.error.value = this.session.snapshot.error
+    if (this.lastSessionPhase !== this.phase.value) {
+      this.lastSessionPhase = this.phase.value
+      void Promise.resolve(
+        this.adapter.onPhaseChange?.(this.phase.value, clone(this.sessionSnapshot.value)),
+      ).catch(() => {})
+    }
+    void this.persistSession()
+  }
+
+  private screeningKey(): string {
+    return `local:boss-helper:screening:v2:${this.adapter.accountId()}`
+  }
+
+  private sessionKey(): string {
+    return `local:boss-helper:delivery-session:v2:${this.adapter.accountId()}`
+  }
+
+  private async persistScreening(): Promise<void> {
+    if (!this.screening.value || this.clearRequested) return
+    const generation = this.persistenceGeneration
+    const key = this.screeningKey()
+    const snapshot = clone(this.screening.value)
+    const write = this.screeningPersistence.then(async () => {
+      if (generation !== this.persistenceGeneration || this.clearRequested) return
+      await this.adapter.storage.set(key, snapshot)
+      if (generation !== this.persistenceGeneration || this.clearRequested) {
+        await this.adapter.storage.remove(key)
+      }
+    })
+    this.screeningPersistence = write.catch(() => {})
+    return write
+  }
+
+  private async persistSession(): Promise<void> {
+    if (!this.sessionSnapshot.value || this.clearRequested) return
+    const generation = this.persistenceGeneration
+    const key = this.sessionKey()
+    const snapshot = clone(this.sessionSnapshot.value)
+    const write = this.sessionPersistence.then(async () => {
+      if (generation !== this.persistenceGeneration || this.clearRequested) return
+      await this.adapter.storage.set(key, snapshot)
+      if (generation !== this.persistenceGeneration || this.clearRequested) {
+        await this.adapter.storage.remove(key)
+      }
+    })
+    this.sessionPersistence = write.catch(() => {})
+    return write
+  }
+
+  private async restore(): Promise<void> {
+    const jobs = this.jobs()
+    const storedScreening = await this.adapter.storage.get<ScreeningSnapshot>(this.screeningKey())
+    if (
+      storedScreening &&
+      isScreeningSnapshotCurrent(
+        storedScreening,
+        this.adapter.accountId(),
+        this.adapter.settingsStore.settings,
+        jobs,
+      )
+    ) {
+      this.screening.value = storedScreening
+      this.phase.value = storedScreening.stage === 'advanced' ? 'ready' : 'idle'
+    }
+
+    const storedSession = await this.adapter.storage.get<DeliverySessionSnapshot>(this.sessionKey())
+    if (
+      storedSession &&
+      storedScreening?.stage === 'advanced' &&
+      storedSession.screeningFingerprint ===
+        `${storedScreening.configFingerprint}:${storedScreening.jobFingerprint}`
+    ) {
+      this.session = DeliverySession.restore(
+        storedSession,
+        this.adapter.settingsStore.settings.delivery.maxConsecutiveFailures,
+      )
+      this.sessionSnapshot.value = clone(this.session.snapshot)
+      this.phase.value = this.sessionSnapshot.value.phase
+    }
+  }
+}

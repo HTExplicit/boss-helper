@@ -22,7 +22,7 @@ import { WorkflowData } from '../useApplying/type'
 import { HelperContext } from '../useHelper'
 
 const role = ['system', 'user', 'assistant', 'boss', 'jd', 'filtering', 'greetings'] as const
-type MessageRole = (typeof role)[number]
+export type MessageRole = (typeof role)[number]
 
 export interface Message extends ChatMessageProps {
   uiRole: MessageRole
@@ -103,6 +103,57 @@ export class ChatModel {
     )
   }
 
+  private ensureState(
+    data: WorkflowData<any, any>,
+    disableMessages = false,
+  ): VueChatState<Message> {
+    if (
+      this.jobs.value.findIndex((jobKey) => jobKey === data.jobData.key) === -1 &&
+      !disableMessages
+    ) {
+      this.jobs.value.unshift(data.jobData.key)
+    }
+
+    const existing = this.states.get(data.jobData.key)
+    if (existing) return existing
+
+    const state = new VueChatState<Message>()
+    state.pushMessage({
+      id: this.generateId.jd(),
+      uiRole: 'jd',
+      role: 'system',
+      parts: [
+        {
+          type: 'text',
+          text: `## ${data.jobData.jobName ?? data.jobData.positionName} (${data.jobData.activeTime ? new Date(data.jobData.activeTime).toLocaleDateString() : data.jobData.activeTimeStr})
+### 薪资: ${data.jobData.salary ?? '面议'}
+### 公司: ${data.jobData.brand.name}
+### 地址: ${data.jobData.address ?? data.jobData.city}
+### 学历: ${data.jobData.degreeName}
+
+${data.jobData.jobDescription}`,
+        },
+      ],
+      avatar: {
+        src: data.jobData.brand.logo ?? data.jobData.boss.avatar,
+        alt: data.jobData.brand.name ?? data.jobData.boss.name,
+      },
+    })
+    if (!disableMessages) this.states.set(data.jobData.key, state)
+    return state
+  }
+
+  recordText(data: WorkflowData<any, any>, uiRole: MessageRole, text: string): void {
+    const state = this.ensureState(data)
+    state.pushMessage({
+      id: this.generateId[uiRole](),
+      role: 'assistant',
+      uiRole,
+      parts: [{ type: 'text', text, state: 'done' }],
+      side: 'right',
+    })
+  }
+
   createAgent(
     model: FormDataAi,
     name: MessageRole,
@@ -142,10 +193,6 @@ export class ChatModel {
       throw new Error(`Agent ${agentName} not found`)
     }
 
-    if (this.jobs.value.findIndex((j) => j === data.jobData.key) === -1 && !disableMessages) {
-      this.jobs.value.unshift(data.jobData.key)
-    }
-
     const [agent, modelConf, model] = _agent
 
     const timeout = modelConf.data?.other?.timeout ?? 60000
@@ -161,39 +208,7 @@ export class ChatModel {
         messages[i].content = renderTemplate(messages[i].content, data)
       }
     }
-    let state: VueChatState<Message>
-    if (!this.states.has(data.jobData.key)) {
-      state = new VueChatState<Message>()
-      state.pushMessage({
-        id: this.generateId[agentName](),
-        uiRole: 'jd',
-        role: 'system',
-        parts: [
-          {
-            type: 'text',
-            text: `## ${data.jobData.jobName ?? data.jobData.positionName} (${data.jobData.activeTime ? new Date(data.jobData.activeTime).toLocaleDateString() : data.jobData.activeTimeStr})
-### 薪资: ${data.jobData.salary ?? '面议'}
-### 公司: ${data.jobData.brand.name}
-### 地址: ${data.jobData.address ?? data.jobData.city}
-### 学历: ${data.jobData.degreeName}
-
-${data.jobData.jobDescription}`,
-          },
-        ],
-        avatar: {
-          src: data.jobData.brand.logo ?? data.jobData.boss.avatar,
-          alt: data.jobData.brand.name ?? data.jobData.boss.name,
-        },
-      })
-      if (!disableMessages) {
-        this.states.set(data.jobData.key, state)
-      }
-    } else {
-      state = this.states.get(data.jobData.key)!
-      if (!state) {
-        throw new Error('消息列表未找到')
-      }
-    }
+    const state = this.ensureState(data, disableMessages)
 
     // msgs.pushMessage({
     //   id: this.generateId[agentName](),
