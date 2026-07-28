@@ -16,8 +16,8 @@
           </div>
           <div>
             维护分支:&#12288;
-            <ULink to="https://github.com/z1990700333/boss-helper" target="_blank">
-              z1990700333/boss-helper
+            <ULink to="https://github.com/HTExplicit/boss-helper" target="_blank">
+              HTExplicit/boss-helper
             </ULink>
           </div>
           <div data-help="感谢每一个人的付出">
@@ -36,8 +36,8 @@
         该脚本分为浏览器扩展和油猴脚本，两版本皆已开源
         <br />
         Github地址:
-        <ULink to="https://github.com/z1990700333/boss-helper" target="_blank">
-          https://github.com/z1990700333/boss-helper
+        <ULink to="https://github.com/HTExplicit/boss-helper" target="_blank">
+          https://github.com/HTExplicit/boss-helper
         </ULink>
         <br />
         上游地址:
@@ -52,11 +52,11 @@
         <br />
         <br />
         <div class="flex flex-wrap gap-2">
-          <ULink to="https://github.com/z1990700333/boss-helper/issues" target="_blank">
+          <ULink to="https://github.com/HTExplicit/boss-helper/issues" target="_blank">
             GitHub Issues
           </ULink>
 
-          <ULink to="https://github.com/z1990700333/boss-helper/releases" target="_blank">
+          <ULink to="https://github.com/HTExplicit/boss-helper/releases" target="_blank">
             Releases
           </ULink>
         </div>

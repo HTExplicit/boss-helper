@@ -106,7 +106,7 @@ export const store: Record<string, [() => JSX.Element, string, string, string]> 
   github: [
     Github,
     'Github, 需要魔法，没有审核，随时更新',
-    'https://github.com/z1990700333/boss-helper/releases/latest',
-    'https://img.shields.io/github/v/release/z1990700333/boss-helper?label=',
+    'https://github.com/HTExplicit/boss-helper/releases/latest',
+    'https://img.shields.io/github/v/release/HTExplicit/boss-helper?label=',
   ],
 }

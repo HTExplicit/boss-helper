@@ -37,7 +37,7 @@ export type NetConfFetch = (
 ) => Promise<{ ok: boolean; status?: number; json(): Promise<unknown> }>
 
 export const NET_CONF_URL =
-  'https://testingcf.jsdelivr.net/gh/z1990700333/boss-helper@main/net-conf.json'
+  'https://testingcf.jsdelivr.net/gh/HTExplicit/boss-helper@main/net-conf.json'
 export const LOCAL_NET_CONF = bundledNetConf as unknown as NetConf
 
 function clone<T>(value: T): T {

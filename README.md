@@ -6,7 +6,7 @@ BossHelper 是运行在 BOSS 直聘网页中的求职辅助浏览器扩展。当
 > 自动筛选和投递可能触发平台限制。请先检查筛选结果与投递上限，并自行控制使用频率。
 
 > [!IMPORTANT]
-> 当前维护仓库为 <https://github.com/z1990700333/boss-helper>，项目基于 [Ocyss/boss-helper](https://github.com/Ocyss/boss-helper) 持续开发并保留 MIT 许可与上游署名。
+> 当前维护仓库为 <https://github.com/HTExplicit/boss-helper>，项目基于 [Ocyss/boss-helper](https://github.com/Ocyss/boss-helper) 持续开发并保留 MIT 许可与上游署名。
 
 ## 0.7.0 工作流
 
@@ -32,7 +32,7 @@ BossHelper 是运行在 BOSS 直聘网页中的求职辅助浏览器扩展。当
 - [Chrome 应用商店](https://chromewebstore.google.com/detail/ogkmgjbagackkdlcibcailacnncgonbn)
 - [Edge 加载项](https://microsoftedge.microsoft.com/addons/detail/jcllnbjfeamhihjpfjlclhdnjmggbgal)
 - [Firefox 附加组件](https://addons.mozilla.org/zh-CN/firefox/addon/boss-helper/)
-- [GitHub Releases](https://github.com/z1990700333/boss-helper/releases/latest)
+- [GitHub Releases](https://github.com/HTExplicit/boss-helper/releases/latest)
 
 本地构建后的规范分发目录为：
 
@@ -71,7 +71,7 @@ bun run build
 
 ## 反馈与贡献
 
-- 问题反馈：<https://github.com/z1990700333/boss-helper/issues>
+- 问题反馈：<https://github.com/HTExplicit/boss-helper/issues>
 - 上游仓库：<https://github.com/Ocyss/boss-helper>
 - 许可协议：[MIT](LICENSE)
 

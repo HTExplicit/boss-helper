@@ -7,7 +7,7 @@ describe('loadNetConf', () => {
     const remote = {
       ...LOCAL_NET_CONF,
       version: '0.6.1',
-      feedback: 'https://github.com/z1990700333/boss-helper/issues',
+      feedback: 'https://github.com/HTExplicit/boss-helper/issues',
     }
     const request = vi.fn<NetConfFetch>().mockResolvedValue({
       ok: true,
@@ -16,7 +16,7 @@ describe('loadNetConf', () => {
 
     await expect(loadNetConf(request, 100)).resolves.toEqual(remote)
     expect(request).toHaveBeenCalledWith(
-      expect.stringContaining('z1990700333/boss-helper'),
+      expect.stringContaining('HTExplicit/boss-helper'),
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     )
   })

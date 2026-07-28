@@ -4,14 +4,14 @@
   "version": "0.7.0",
   "private": true,
   "description": "Boss直聘求职助手，提供严格筛选、人工复核和可暂停的投递任务",
-  "homepage": "https://github.com/z1990700333/boss-helper",
+  "homepage": "https://github.com/HTExplicit/boss-helper",
   "bugs": {
-    "url": "https://github.com/z1990700333/boss-helper/issues"
+    "url": "https://github.com/HTExplicit/boss-helper/issues"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/z1990700333/boss-helper.git"
+    "url": "https://github.com/HTExplicit/boss-helper.git"
   },
   "type": "module",
   "scripts": {

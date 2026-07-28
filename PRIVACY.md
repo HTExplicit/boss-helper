@@ -49,4 +49,4 @@ BossHelper 在 BOSS 直聘网页中运行。当前代码未实现独立遥测、
 - 可通过浏览器的扩展数据管理功能清除全部本地存储；卸载后的清理行为由浏览器管理。
 - 导出配置前应检查是否开启了敏感字段导出，不要公开包含 API Key 的文件。
 
-如有问题，请通过 <https://github.com/z1990700333/boss-helper/issues> 联系维护者。
+如有问题，请通过 <https://github.com/HTExplicit/boss-helper/issues> 联系维护者。
