@@ -10,6 +10,7 @@ import {
 import { calculateFileMD5 } from '@/utils/file'
 import { logger } from '@/utils/logger'
 
+import { createBossRequestHeaders } from './requestContext'
 import { BossZpBossData, BossZpDetailData } from './types'
 
 // const { userInfo } = useStore()
@@ -22,8 +23,8 @@ export async function getJobDetail(params: { securityId: string; lid: string }):
   message: string
   zpData: BossZpDetailData
 }> {
-  const token = window?.Cookie.get('bst')
-  if (!token) {
+  const headers = createBossRequestHeaders()
+  if (!headers.zp_token) {
     toast.add({
       title: '没有获取到token,请刷新重试',
       color: 'error',
@@ -36,7 +37,8 @@ export async function getJobDetail(params: { securityId: string; lid: string }):
   url.searchParams.set('_', String(Date.now()))
 
   return fetch(url.toString(), {
-    headers: { Zp_token: token },
+    credentials: 'same-origin',
+    headers,
     signal: AbortSignal.timeout(5000),
   }).then((r) => r.json())
 }
