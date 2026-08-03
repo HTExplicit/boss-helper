@@ -1,92 +1,29 @@
-<script lang="ts" setup>
-import type { ComponentPublicInstance } from 'vue'
-import { computed, ref, watch } from 'vue'
+<script setup lang="ts">
+import { computed } from 'vue'
 
 import JobCard from '@/components/JobCard.vue'
-import { useHelper } from '@/composables/useHelper'
 import type { JobData } from '@/composables/useHelper/type'
+import { useTaskWorkspaceController } from '@/features/task/useTaskWorkspace'
 
 const props = defineProps<{
   jobs?: JobData[]
 }>()
 
-const jobSetRef = ref<Record<string, Element | ComponentPublicInstance | null>>({})
-const following = ref(true)
-
-const cards = ref<HTMLDivElement>()
-const helper = useHelper()
+const controller = useTaskWorkspaceController()
+const helper = controller.helper
+const settings = controller.settingsStore.settings
 const visibleJobs = computed(
   () => props.jobs ?? helper.deliveryRuntime?.visibleJobs.value ?? helper.jobList.value,
-)
-
-function onWheel(e: any) {
-  e.preventDefault()
-  if (!cards.value) {
-    return
-  }
-  const left = -e.wheelDelta || e.deltaY / 2
-  cards.value.scrollLeft = cards.value.scrollLeft + left
-  following.value = false
-}
-function scrollHandler(key = helper.currentJob.value) {
-  if (!key) {
-    return
-  }
-  const d = jobSetRef.value[key]
-  if (!d) {
-    return
-  }
-
-  if ('scrollIntoView' in d) {
-    d.scrollIntoView({
-      behavior: 'smooth',
-      block: 'nearest',
-      inline: 'center',
-    })
-  } else if ('$el' in d) {
-    d?.$el.scrollIntoView({
-      behavior: 'smooth',
-      block: 'nearest',
-      inline: 'center',
-    })
-  }
-}
-
-watch(
-  () => helper.currentJob.value,
-  (v) => {
-    if (following.value && v) {
-      scrollHandler(v)
-    }
-  },
 )
 </script>
 
 <template>
-  <div style="order: -1" class="boss-helper-card relative">
-    <div ref="cards" class="card-grid" @wheel.stop="onWheel">
-      <JobCard
-        v-for="job in visibleJobs"
-        :ref="
-          (ref) => {
-            jobSetRef[job.key] = ref
-          }
-        "
-        :key="job.key"
-        :job="job"
-        hover
-      />
-    </div>
-    <UButton
-      size="md"
-      :color="following ? 'primary' : 'neutral'"
-      variant="outline"
-      @click="following = !following"
-      icon="i-lucide-accessibility"
-      title="自动跟随"
-      class="absolute bottom-6 left-2"
-    >
-    </UButton>
-    <div class="card-grid-overlay" />
+  <div
+    class="bh-job-list"
+    data-testid="job-list"
+    aria-label="岗位筛选结果"
+    :data-private="settings.appearance.blurCard"
+  >
+    <JobCard v-for="job in visibleJobs" :key="job.key" :job="job" />
   </div>
 </template>

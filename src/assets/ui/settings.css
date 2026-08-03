@@ -1,0 +1,80 @@
+.bh-task-view[data-task-view='settings'],
+.bh-task-view[data-task-view='activity'] {
+  display: grid;
+  inline-size: min(100%, 75rem);
+  gap: var(--bh-space-4);
+  margin-inline: auto;
+}
+
+.bh-settings-shell {
+  grid-template-columns: 12rem minmax(0, 1fr);
+  gap: var(--bh-space-4);
+}
+
+.bh-settings-nav {
+  position: sticky;
+  inset-block-start: 0;
+  align-self: start;
+  border: 1px solid var(--bh-border);
+  border-radius: var(--bh-radius-lg);
+  background: var(--bh-surface);
+}
+
+.bh-settings-nav .bh-nav__item {
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  border-radius: var(--bh-radius-md);
+  text-align: start;
+}
+
+.bh-section {
+  border: 1px solid var(--bh-border);
+  border-radius: var(--bh-radius-lg);
+  background: var(--bh-surface);
+}
+
+.bh-section__header {
+  padding: var(--bh-space-5);
+  border-block-end: 1px solid var(--bh-border);
+}
+
+.bh-section__body {
+  padding: var(--bh-space-5);
+}
+
+.bh-section__body:disabled {
+  opacity: 0.68;
+}
+
+.bh-log-table {
+  border: 1px solid var(--bh-border);
+  border-radius: var(--bh-radius-lg);
+  background: var(--bh-surface);
+}
+
+.bh-ai-record {
+  inline-size: min(40rem, calc(100vw - 1rem));
+  border-inline-start: 1px solid var(--bh-border);
+  background: var(--bh-surface);
+  box-shadow: var(--bh-shadow-overlay);
+}
+
+.bh-ai-record__header {
+  border-color: var(--bh-border);
+  background: var(--bh-surface);
+}
+
+.bh-ai-record__body {
+  background: var(--bh-canvas);
+}
+
+.bh-ai-record__status {
+  display: flex;
+  align-items: center;
+  gap: var(--bh-space-2);
+  padding: var(--bh-space-3) var(--bh-space-4);
+  border-block-end: 1px solid var(--bh-border);
+  background: var(--bh-surface);
+  color: var(--bh-text-muted);
+  font-size: var(--bh-text-sm);
+}

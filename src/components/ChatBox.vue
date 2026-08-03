@@ -1,287 +1,182 @@
 <script lang="ts" setup>
 import { isPartStreaming, isToolStreaming } from '@nuxt/ui/utils/ai'
-import { getToolName, isReasoningUIPart, isTextUIPart, isToolUIPart, UIMessage } from 'ai'
+import { getToolName, isReasoningUIPart, isTextUIPart, isToolUIPart } from 'ai'
+import type { UIMessage } from 'ai'
+import { computed, ref, watch } from 'vue'
 
 import { parseFiltering } from '@/composables/useApplying/utils'
-import { useHelper } from '@/composables/useHelper'
-import { VueChatState, Message } from '@/composables/useModel'
-import { useSettings } from '@/composables/useSettings'
+import type { useHelper } from '@/composables/useHelper'
+import type { Message } from '@/composables/useModel/chatModel'
+import type { useSettings } from '@/composables/useSettings'
 
 const open = defineModel('open', { default: false })
+const props = defineProps<{
+  helper: ReturnType<typeof useHelper>
+  settingsStore: ReturnType<typeof useSettings>
+}>()
 const following = ref(true)
-const chatMessages = useTemplateRef('chatMessages') // TODO: auto scroll
-
-const helper = useHelper()
-const settingsStore = useSettings()
+const helper = props.helper
+const settingsStore = props.settingsStore
 const appearance = computed(() => settingsStore.settings.appearance)
-const selectJob = ref(
-  helper.chatModel.jobs.value.length > 0 ? helper.chatModel.jobs.value[0] : null,
-)
+const selectJob = ref<string | null>(helper.chatModel.jobs.value[0] ?? null)
 
 const jobs = computed(() =>
   helper.chatModel.jobs.value.map((key) => ({
-    key: key,
+    key,
     job: helper.jobMaps.get(key),
-    // result: helper.jobResultMaps.get(key),
-    // messages: helper.chatModel.messages.get(key),
   })),
 )
-
 const messages = computed(() => {
-  if (!selectJob.value) return
-  return helper.chatModel.states.get(selectJob.value)
+  if (!selectJob.value) return null
+  return helper.chatModel.states.get(selectJob.value) ?? null
+})
+const recordStatus = computed(() => {
+  const state = messages.value
+  if (!state) return { state: undefined, label: '无记录', description: '该岗位尚未产生 AI 记录' }
+  if (state.errorRef.value) {
+    return {
+      state: 'exclude' as const,
+      label: '处理失败',
+      description: state.errorRef.value.message,
+    }
+  }
+  if (state.statusRef.value === 'submitted' || state.statusRef.value === 'streaming') {
+    return { state: 'info' as const, label: '处理中', description: '结果正在生成' }
+  }
+  if (state.messagesRef.value.length === 0) {
+    return { state: undefined, label: '无记录', description: '该岗位尚未产生 AI 记录' }
+  }
+  return { state: 'pass' as const, label: '已完成', description: '只读处理记录' }
 })
 
 watch(
+  () => helper.chatModel.jobs.value,
+  (keys) => {
+    if (!selectJob.value && keys[0]) selectJob.value = keys[0]
+    if (selectJob.value && !keys.includes(selectJob.value)) selectJob.value = keys[0] ?? null
+  },
+  { deep: true },
+)
+
+watch(
   () => helper.currentJob.value,
-  (v) => {
-    if (following.value && v) {
-      selectJob.value = v
+  (key) => {
+    if (following.value && key && helper.chatModel.jobs.value.includes(key)) {
+      selectJob.value = key
     }
   },
 )
 
-function onClient(jobKey: string) {
+function selectRecord(jobKey: string): void {
   selectJob.value = jobKey
   following.value = false
 }
 
+function toggleFollowing(): void {
+  following.value = !following.value
+  const currentJob = helper.currentJob.value
+  if (following.value && currentJob && helper.chatModel.jobs.value.includes(currentJob)) {
+    selectJob.value = currentJob
+  }
+}
+
 function isMessage(message: UIMessage): message is Message {
-  return true
+  return 'uiRole' in message
 }
-
-const activeDots = ref<Set<number>>(new Set())
-let patternIndex = 0
-let stepIndex = 0
-
-const size = 4
-const gap = 2
-const totalDots = size * size
-
-const patterns = [
-  [[0], [1], [2], [3], [7], [11], [15], [14], [13], [12], [8], [4], [5], [6], [10], [9]],
-  [
-    [0, 4, 8, 12],
-    [1, 5, 9, 13],
-    [2, 6, 10, 14],
-    [3, 7, 11, 15],
-  ],
-  [
-    [5, 6, 9, 10],
-    [1, 4, 7, 8, 11, 14],
-    [0, 3, 12, 15],
-    [1, 4, 7, 8, 11, 14],
-    [5, 6, 9, 10],
-  ],
-  [[0], [1, 4], [2, 5, 8], [3, 6, 9, 12], [7, 10, 13], [11, 14], [15]],
-]
-
-function nextStep() {
-  const pattern = patterns[patternIndex]
-  if (!pattern) return
-
-  activeDots.value = new Set(pattern[stepIndex])
-  stepIndex++
-
-  if (stepIndex >= pattern.length) {
-    stepIndex = 0
-    patternIndex = (patternIndex + 1) % patterns.length
-  }
-}
-
-const statusMessages = ['Searching...', 'Reading...', 'Analyzing...', 'Thinking...']
-const currentIndex = ref(0)
-const displayedText = ref(statusMessages[0]!)
-const chars = 'abcdefghijklmnopqrstuvwxyz'
-
-function scramble(from: string, to: string) {
-  const maxLength = Math.max(from.length, to.length)
-  let frame = 0
-  const totalFrames = 15
-
-  const step = () => {
-    frame++
-    let result = ''
-    const progress = (frame / totalFrames) * maxLength
-
-    for (let i = 0; i < maxLength; i++) {
-      if (i < progress - 2) {
-        result += to[i] || ''
-      } else if (i < progress) {
-        result += chars[Math.floor(Math.random() * chars.length)]
-      } else {
-        result += from[i] || ''
-      }
-    }
-
-    displayedText.value = result
-
-    if (frame < totalFrames) {
-      requestAnimationFrame(step)
-    } else {
-      displayedText.value = to
-    }
-  }
-
-  requestAnimationFrame(step)
-}
-
-let matrixInterval: ReturnType<typeof setInterval> | undefined
-let textInterval: ReturnType<typeof setInterval> | undefined
-
-onMounted(() => {
-  nextStep()
-  matrixInterval = setInterval(nextStep, 120)
-  textInterval = setInterval(() => {
-    const prev = displayedText.value
-    currentIndex.value = (currentIndex.value + 1) % statusMessages.length
-    scramble(prev, statusMessages[currentIndex.value]!)
-  }, 3000)
-})
-
-onUnmounted(() => {
-  clearInterval(matrixInterval)
-  clearInterval(textInterval)
-})
 </script>
 
 <template>
   <USlideover
     v-model:open="open"
+    title="AI 记录"
+    description="只读展示筛选与招呼语的处理过程"
+    :close="{ label: '关闭', color: 'neutral', variant: 'ghost' }"
     :side="appearance.leftChat ? 'left' : 'right'"
     inset
     :dismissible="false"
     :modal="false"
-    :ui="{ body: 'flex flex-col overscroll-contain p-2', content: 'top-14 z-190' }"
+    :ui="{
+      content: 'top-4 z-190 bh-ai-record',
+      body: 'p-0 min-h-0',
+    }"
     :style="{
-      width: `${appearance.chatBoxWidth}px`,
+      width: `min(${appearance.chatBoxWidth}px, calc(100vw - 16px))`,
     }"
   >
-    <template #header>
-      <div class="flex flex-row overflow-x-auto gap-1 flex-1">
-        <UButton
-          v-for="job in jobs"
-          :avatar="{
-            src: job.job?.jobData.brand.logo ?? job.job?.jobData.boss.avatar,
-            loading: 'lazy',
-          }"
-          size="md"
-          :color="selectJob === job.key ? 'primary' : 'neutral'"
-          variant="outline"
-          @click="onClient(job.key)"
-          :title="job.job?.jobData?.jobName || job.job?.jobData?.positionName || job.key"
-        >
-          {{ job.job?.jobData.boss.name || job.job?.jobData.positionName || job.key }}
-        </UButton>
-      </div>
-
-      <UFieldGroup>
-        <UButton
-          size="md"
-          :color="following ? 'primary' : 'neutral'"
-          variant="ghost"
-          @click="
-            () => {
-              following = !following
-            }
-          "
-          icon="i-lucide-accessibility"
-          title="自动跟随"
-        >
-        </UButton>
-        <UButton
-          size="md"
-          color="neutral"
-          variant="ghost"
-          @click="
-            () => {
-              open = false
-            }
-          "
-          icon="i-lucide-x"
-          title="关闭"
-        >
-        </UButton>
-      </UFieldGroup>
-    </template>
     <template #body>
-      <UChatMessages
-        v-if="selectJob && messages"
-        :key="selectJob"
-        ref="chatMessages"
-        :messages="messages.messagesRef.value"
-        :user="{ variant: 'subtle', ui: { container: 'max-w-[85%] gap-1.5' } }"
-        :assistant="{ variant: 'subtle', ui: { container: 'gap-1.5' } }"
-        should-auto-scroll
-        should-scroll-to-bottom
-        :status="messages.statusRef.value"
-        :ui="{
-          indicator: 'bg-red-300',
-        }"
-      >
-        <template #content="{ message }">
-          <template v-if="isMessage(message)">
-            <template
-              v-for="(part, index) in message.parts"
-              :key="`${message.id}-${part.type}-${index}`"
+      <div class="bh-ai-record__body">
+        <div class="bh-ai-record__header bh-stack">
+          <button class="bh-button" type="button" @click="toggleFollowing">
+            跟随当前岗位：{{ following ? '开' : '关' }}
+          </button>
+          <div v-if="jobs.length" class="bh-view-filter" role="group" aria-label="岗位记录">
+            <button
+              v-for="job in jobs"
+              :key="job.key"
+              class="bh-nav__item"
+              :data-active="selectJob === job.key"
+              :aria-pressed="selectJob === job.key"
+              type="button"
+              @click="selectRecord(job.key)"
             >
-              <UChatReasoning
-                v-if="isReasoningUIPart(part)"
-                :text="part.text"
-                :streaming="isPartStreaming(part)"
-              >
-                <p class="whitespace-pre-wrap">
-                  {{ part.text }}
-                </p>
-              </UChatReasoning>
-              <UChatTool
-                v-else-if="isToolUIPart(part)"
-                :text="getToolName(part)"
-                :streaming="isToolStreaming(part)"
-              />
-
-              <p v-else-if="isTextUIPart(part)" class="whitespace-pre-wrap">
-                {{ message.uiRole === 'filtering' ? parseFiltering(part.text).message : part.text }}
-              </p>
-            </template>
-          </template>
-        </template>
-        <template #indicator>
-          <div class="indicator flex items-center gap-2 text-muted overflow-hidden">
-            <div
-              class="shrink-0 grid size-4"
-              :style="{
-                gridTemplateColumns: `repeat(${size}, 1fr)`,
-                gap: `${gap}px`,
-              }"
-            >
-              <span
-                v-for="i in totalDots"
-                :key="i"
-                class="rounded-sm bg-current transition-opacity duration-100"
-                :class="activeDots.has(i - 1) ? 'opacity-100' : 'opacity-20'"
-              />
-            </div>
-
-            <UChatShimmer :text="displayedText" class="text-sm font-mono" />
+              {{ job.job?.jobData.boss.name || job.job?.jobData.positionName || job.key }}
+            </button>
           </div>
+        </div>
+        <div v-if="jobs.length === 0" class="bh-empty">
+          <strong class="bh-empty__title">还没有可查看的岗位记录</strong>
+          <p class="bh-muted">运行包含 AI 规则或 AI 招呼语的任务后，处理记录会按岗位显示在这里。</p>
+        </div>
+        <div v-else-if="!selectJob || !messages" class="bh-empty">
+          <strong class="bh-empty__title">该岗位还没有 AI 处理记录</strong>
+          <p class="bh-muted">选择其他岗位，或等待当前筛选和招呼语处理完成。</p>
+        </div>
+        <template v-else>
+          <div class="bh-ai-record__status" role="status">
+            <span class="bh-status" :data-state="recordStatus.state">{{ recordStatus.label }}</span>
+            <span>{{ recordStatus.description }}</span>
+          </div>
+          <UChatMessages
+            :key="selectJob"
+            :messages="messages.messagesRef.value"
+            :user="{ variant: 'subtle', ui: { container: 'max-w-[85%] gap-1.5' } }"
+            :assistant="{ variant: 'subtle', ui: { container: 'gap-1.5' } }"
+            should-auto-scroll
+            should-scroll-to-bottom
+            :status="messages.statusRef.value"
+          >
+            <template #content="{ message }">
+              <template v-if="isMessage(message)">
+                <template
+                  v-for="(part, index) in message.parts"
+                  :key="`${message.id}-${part.type}-${index}`"
+                >
+                  <UChatReasoning
+                    v-if="isReasoningUIPart(part)"
+                    :text="part.text"
+                    :streaming="isPartStreaming(part)"
+                  >
+                    <p class="whitespace-pre-wrap">{{ part.text }}</p>
+                  </UChatReasoning>
+                  <UChatTool
+                    v-else-if="isToolUIPart(part)"
+                    :text="getToolName(part)"
+                    :streaming="isToolStreaming(part)"
+                  />
+                  <p v-else-if="isTextUIPart(part)" class="whitespace-pre-wrap">
+                    {{
+                      message.uiRole === 'filtering' ? parseFiltering(part.text).message : part.text
+                    }}
+                  </p>
+                </template>
+              </template>
+            </template>
+            <template #indicator>
+              <span class="bh-status" data-state="info" role="status">AI 正在处理，请稍候</span>
+            </template>
+          </UChatMessages>
         </template>
-      </UChatMessages>
-    </template>
-    <template #footer>
-      <UChatPrompt variant="soft">
-        <UChatPromptSubmit v-if="messages" :status="messages.statusRef.value" />
-      </UChatPrompt>
+      </div>
     </template>
   </USlideover>
 </template>
-
-<style scoped>
-/* article.group\/message[data-role="assistant"] > indicator{
-.container{
-  [data-slot="container"]{
-
-  }
-}
-} */
-</style>

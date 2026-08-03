@@ -1,8 +1,4 @@
-import { AccordionItem, FormFieldProps, InputNumberProps } from '@nuxt/ui'
-
-import { ExtendedAlertProps } from '@/components/Alert.vue'
 import { BossZpBossData } from '@/entrypoints/boss/types'
-import type { amapDistance, amapGeocode } from '@/utils/amap'
 
 export type JobBaseData = {
   key: string
@@ -100,10 +96,6 @@ export type JobData = JobBaseData & {
 export interface LogData {
   jobData: JobData
   el?: Element
-  amap?: {
-    geocode?: Awaited<ReturnType<typeof amapGeocode>>
-    distance?: Awaited<ReturnType<typeof amapDistance>>
-  }
   bossData?: BossZpBossData
   message?: string
   state?: string
@@ -126,33 +118,4 @@ export interface Log {
   state_name: string // 标签文本
   message?: string // 显示消息
   data?: LogData
-}
-
-export type AlertItem = ExtendedAlertProps & {
-  type: 'alert'
-}
-
-export type ConfigItem =
-  | {
-      key: string
-      type:
-        | 'select'
-        | 'checkbox'
-        | ('salaryRange' | 'companySizeRange' | 'customGreeting' | 'address' | 'appearance')
-    }
-  | AlertItem
-  | {
-      type: 'div'
-      items?: (ConfigItem | false)[]
-      [key: string]: any
-    }
-  | {
-      type: 'inputNumber'
-      key: string
-      fieldProps?: FormFieldProps
-      inputNumberProps?: InputNumberProps
-    }
-
-export interface ConfigAccordionItem extends AccordionItem {
-  items?: (ConfigItem | false)[]
 }

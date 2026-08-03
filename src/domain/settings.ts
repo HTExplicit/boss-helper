@@ -1,4 +1,5 @@
 import type { KeywordRule } from './filtering'
+import type { ValidationIssue, ValidationScope } from './validation'
 
 export const SETTINGS_V2_KEY = 'local:boss-helper:settings:v2'
 
@@ -12,6 +13,15 @@ export interface ChoiceRule {
   enabled: boolean
   mode: 'include' | 'exclude'
   values: string[]
+}
+
+export type DirectionScope = 'job-title' | 'skills' | 'job-description'
+
+export interface DirectionRuleSettings {
+  enabled: boolean
+  targetKeywords: string[]
+  excludeKeywords: string[]
+  excludeScopes: DirectionScope[]
 }
 
 export interface MapFilterSettings {
@@ -28,6 +38,7 @@ export interface SettingsV2 {
   version: 2
   revision: number
   filter: {
+    direction: DirectionRuleSettings
     jobTitle: KeywordRule
     company: KeywordRule
     salary: RangeRule
@@ -98,6 +109,13 @@ export interface SettingsV2 {
   }
 }
 
+export type FilterSettings = SettingsV2['filter']
+
+export interface ScreeningConfigurationDraft {
+  filter: FilterSettings
+  ai: Pick<SettingsV2['ai'], 'filteringModel' | 'filteringPrompt' | 'filteringScore'>
+}
+
 export interface SettingsStorage {
   get<T>(key: string): Promise<T | null>
   set<T>(key: string, value: T): Promise<void>
@@ -117,6 +135,12 @@ export function createDefaultSettings(): SettingsV2 {
     version: 2,
     revision: 0,
     filter: {
+      direction: {
+        enabled: false,
+        targetKeywords: [],
+        excludeKeywords: [],
+        excludeScopes: ['job-title', 'skills', 'job-description'],
+      },
       jobTitle: keywordRule('include'),
       company: keywordRule(),
       salary: { enabled: false, min: null, max: null },
@@ -209,6 +233,29 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
+export function createScreeningConfigurationDraft(
+  settings: SettingsV2,
+): ScreeningConfigurationDraft {
+  return clone({
+    filter: settings.filter,
+    ai: {
+      filteringModel: settings.ai.filteringModel,
+      filteringPrompt: settings.ai.filteringPrompt,
+      filteringScore: settings.ai.filteringScore,
+    },
+  })
+}
+
+export function mergeScreeningConfigurationDraft(
+  settings: SettingsV2,
+  draft: ScreeningConfigurationDraft,
+): SettingsV2 {
+  const next = clone(settings)
+  next.filter = clone(draft.filter)
+  Object.assign(next.ai, clone(draft.ai))
+  return next
+}
+
 function mergeDefaults<T>(defaults: T, value: unknown): T {
   if (Array.isArray(defaults)) {
     return (Array.isArray(value) ? clone(value) : clone(defaults)) as T
@@ -229,7 +276,27 @@ export function normalizeSettings(value: unknown): SettingsV2 {
   if (!value || typeof value !== 'object' || (value as Partial<SettingsV2>).version !== 2) {
     throw new Error('不是有效的 BossHelper V2 配置')
   }
-  return mergeDefaults(createDefaultSettings(), value)
+  const settings = mergeDefaults(createDefaultSettings(), value)
+  const scopes = new Set<DirectionScope>(['job-title', 'skills', 'job-description'])
+  settings.filter.direction.targetKeywords = settings.filter.direction.targetKeywords.filter(
+    (item): item is string => typeof item === 'string',
+  )
+  settings.filter.direction.excludeKeywords = settings.filter.direction.excludeKeywords.filter(
+    (item): item is string => typeof item === 'string',
+  )
+  settings.filter.direction.excludeScopes = settings.filter.direction.excludeScopes.filter(
+    (item): item is DirectionScope => scopes.has(item as DirectionScope),
+  )
+
+  // Earlier 0.7 workbench builds accepted yuan values while labelling the fields as K.
+  for (const boundary of ['min', 'max'] as const) {
+    const salary = settings.filter.salary[boundary]
+    if (salary != null && Number.isFinite(salary) && salary >= 1000) {
+      settings.filter.salary[boundary] = salary / 1000
+    }
+  }
+
+  return settings
 }
 
 export function redactSettingsForExport(settings: SettingsV2): SettingsV2 {
@@ -247,44 +314,47 @@ function validNumber(value: number, min: number, max: number): boolean {
   return Number.isFinite(value) && value >= min && value <= max
 }
 
-export function validateOperationalSettings(settings: SettingsV2): string[] {
-  const errors: string[] = []
+export function validateOperationalSettingsIssues(settings: SettingsV2): ValidationIssue[] {
+  const errors: ValidationIssue[] = []
+  const add = (scope: ValidationScope, field: string, message: string): void => {
+    errors.push({ scope, field, message })
+  }
   const delivery = settings.delivery
   if (!Number.isInteger(delivery.limit) || !validNumber(delivery.limit, 1, 150)) {
-    errors.push('投递上限必须是 1 到 150 之间的整数')
+    add('delivery', 'delivery.limit', '投递上限必须是 1 到 150 之间的整数')
   }
   if (
     !Number.isInteger(delivery.countdownSeconds) ||
     !validNumber(delivery.countdownSeconds, 0, 30)
   ) {
-    errors.push('投递倒计时必须是 0 到 30 秒之间的整数')
+    add('delivery', 'delivery.countdownSeconds', '投递倒计时必须是 0 到 30 秒之间的整数')
   }
   if (!validNumber(delivery.intervalSeconds, 1, 120)) {
-    errors.push('投递间隔必须在 1 到 120 秒之间')
+    add('delivery', 'delivery.intervalSeconds', '投递间隔必须在 1 到 120 秒之间')
   }
   if (!validNumber(delivery.pageWaitSeconds, 5, 300)) {
-    errors.push('翻页等待必须在 5 到 300 秒之间')
+    add('delivery', 'delivery.pageWaitSeconds', '翻页等待必须在 5 到 300 秒之间')
   }
   if (
     !Number.isInteger(delivery.maxConsecutiveFailures) ||
     !validNumber(delivery.maxConsecutiveFailures, 1, 20)
   ) {
-    errors.push('连续失败暂停阈值必须是 1 到 20 之间的整数')
+    add('delivery', 'delivery.maxConsecutiveFailures', '连续失败暂停阈值必须是 1 到 20 之间的整数')
   }
   if (!validNumber(settings.message.sendDelaySeconds, 0, 120)) {
-    errors.push('招呼语延迟必须在 0 到 120 秒之间')
+    add('message', 'message.sendDelaySeconds', '招呼语延迟必须在 0 到 120 秒之间')
   }
   if (
     settings.message.customGreetingEnabled &&
     settings.message.customGreeting.trim().length === 0
   ) {
-    errors.push('自定义招呼语已启用，但内容为空')
+    add('message', 'message.customGreeting', '自定义招呼语已启用，但内容为空')
   }
 
   if (settings.filter.mapEnabled) {
     const map = settings.filter.map
-    if (!map.apiKey.trim()) errors.push('地图 API Key 不能为空')
-    if (!map.origin.trim()) errors.push('地图起点不能为空')
+    if (!map.apiKey.trim()) add('screening', 'filter.map.apiKey', '地图 API Key 不能为空')
+    if (!map.origin.trim()) add('screening', 'filter.map.origin', '地图起点不能为空')
     const limits = [
       map.maxStraightKm,
       map.maxDrivingKm,
@@ -293,35 +363,46 @@ export function validateOperationalSettings(settings: SettingsV2): string[] {
       map.maxWalkingMinutes,
     ]
     if (!limits.some((value) => value != null && Number.isFinite(value) && value > 0)) {
-      errors.push('地图筛选至少需要一个大于 0 的距离或时长上限')
+      add('screening', 'filter.map.limits', '地图筛选至少需要一个大于 0 的距离或时长上限')
     }
     if (limits.some((value) => value != null && (!Number.isFinite(value) || value <= 0))) {
-      errors.push('地图距离和时长上限必须大于 0')
+      add('screening', 'filter.map.limits', '地图距离和时长上限必须大于 0')
     }
   }
 
-  const validateModel = (id: string, purpose: string): void => {
+  const validateModel = (
+    id: string,
+    purpose: string,
+    scope: ValidationScope,
+    field: string,
+  ): void => {
     if (!id.trim()) {
-      errors.push(`${purpose}不能为空`)
+      add(scope, field, `${purpose}不能为空`)
       return
     }
     const model = settings.ai.models.find((item) => item.id === id)
     if (!model) {
-      errors.push(`${purpose}不存在`)
+      add(scope, field, `${purpose}不存在`)
       return
     }
     if (!model.baseUrl.trim() || !model.model.trim() || !model.apiKey.trim()) {
-      errors.push(`${purpose}配置不完整`)
+      add(scope, field, `${purpose}配置不完整`)
     }
   }
   if (settings.filter.aiEnabled) {
-    validateModel(settings.ai.filteringModel, 'AI 筛选模型')
+    validateModel(settings.ai.filteringModel, 'AI 筛选模型', 'screening', 'ai.filteringModel')
   }
   if (settings.ai.greetingEnabled) {
-    validateModel(settings.ai.greetingModel, 'AI 招呼语模型')
-    if (!settings.ai.greetingPrompt.trim()) errors.push('AI 招呼语提示词不能为空')
+    validateModel(settings.ai.greetingModel, 'AI 招呼语模型', 'message', 'ai.greetingModel')
+    if (!settings.ai.greetingPrompt.trim()) {
+      add('message', 'ai.greetingPrompt', 'AI 招呼语提示词不能为空')
+    }
   }
   return errors
+}
+
+export function validateOperationalSettings(settings: SettingsV2): string[] {
+  return validateOperationalSettingsIssues(settings).map((issue) => issue.message)
 }
 
 export type SettingsDataCategory = 'screening' | 'dedupe'
@@ -338,7 +419,9 @@ export async function clearSettingsData(
             key.startsWith('local:boss-helper:screening:v2:') ||
             key.startsWith('local:boss-helper:delivery-session:v2:') ||
             key.startsWith('local:boss-helper:screening:v3:') ||
-            key.startsWith('local:boss-helper:delivery-session:v3:'),
+            key.startsWith('local:boss-helper:delivery-session:v3:') ||
+            key.startsWith('local:boss-helper:screening:v4:') ||
+            key.startsWith('local:boss-helper:delivery-session:v4:'),
         )
       : keys.filter(
           (key) =>

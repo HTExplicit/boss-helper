@@ -36,8 +36,8 @@ export default defineConfig({
         prose: false,
         ui: {
           colors: {
-            primary: 'teal',
-            neutral: 'gray',
+            primary: 'blue',
+            neutral: 'slate',
             warning: 'orange',
             success: 'emerald',
             error: 'rose',

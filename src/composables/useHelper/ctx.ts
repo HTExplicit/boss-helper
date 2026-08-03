@@ -3,30 +3,28 @@ import { extendRef } from '@vueuse/core'
 import { Reactive, ref } from 'vue'
 import { Ref } from 'vue'
 
-import { useConf } from '@/composables/conf'
-import { DeliveryWorkflow } from '@/composables/useApplying'
 import type { BossHelperError } from '@/composables/useApplying/deliverError'
 import { TaskResult, WorkflowData } from '@/composables/useApplying/type'
 import type { DeliveryRuntime } from '@/composables/useDeliveryRuntime'
-import { useModel } from '@/composables/useModel'
-import { ChatModel } from '@/composables/useModel'
+import type { SourceState } from '@/composables/useDeliveryRuntime'
+import { ChatModel } from '@/composables/useModel/chatModel'
 import { useSettings } from '@/composables/useSettings'
+import { useStatistics } from '@/composables/useStatistics'
 import { FormDataInput } from '@/types/formData'
 
 import { initNetConf, NetConf } from './netConf'
-import { Log, JobData, LogData, ConfigAccordionItem, AlertItem } from './type'
+import { Log, JobData, LogData } from './type'
 
-export abstract class HelperContext<C extends HelperContext<C, T, S>, T, S> {
+export abstract class HelperContext<_C extends HelperContext<_C, T, S>, T, S> {
   netConf: Ref<NetConf | null>
-  netConfTimer: NodeJS.Timeout | null = null
-  conf: ReturnType<typeof useConf>
-  models: ReturnType<typeof useModel>
+  netConfTimer: ReturnType<typeof setInterval> | null = null
+  sourceState = ref<SourceState>('unsupported')
+  sourceError = ref<string | null>(null)
+  workspaceOpen = ref(false)
   statistics: ReturnType<typeof useStatistics>
 
   chatModel: ChatModel
-  workflow: DeliveryWorkflow<C, T, S> | null = null
   deliveryRuntime!: DeliveryRuntime
-  workflowRunning = computed(() => this.workflow?.status.value === 'running')
   jobResultMaps: Reactive<Map<string, TaskResult>>
 
   abstract jobList: Ref<JobData[]>
@@ -42,8 +40,6 @@ export abstract class HelperContext<C extends HelperContext<C, T, S>, T, S> {
   }
 
   constructor() {
-    this.conf = useConf()
-    this.models = useModel()
     this.statistics = useStatistics()
     this.currentJob = ref(null)
     this._logs = ref([])
@@ -82,9 +78,6 @@ export abstract class HelperContext<C extends HelperContext<C, T, S>, T, S> {
 
   abstract loadMoreJob(delay: Promise<any>): Promise<boolean>
   abstract onMount(): Promise<void>
-  abstract getConfigItems(): ComputedRef<[AlertItem[], (ConfigAccordionItem | false)[]]>
-
-  abstract start(): Promise<void>
   abstract sendMessage(data: WorkflowData<T, S>, msg: FormDataInput['value']): Promise<void>
   abstract get uid(): string
   abstract get userInfo(): {
@@ -96,27 +89,33 @@ export abstract class HelperContext<C extends HelperContext<C, T, S>, T, S> {
   abstract get label(): string
 
   initNetConf() {
-    initNetConf().then((data) => {
-      this.netConf.value = data
-    })
+    void initNetConf()
+      .then((data) => {
+        this.netConf.value = data
+      })
+      .catch(() => {})
     if (!this.netConfTimer) {
       this.netConfTimer = setInterval(
         () => {
-          initNetConf().then((data) => {
-            this.netConf.value = data
-          })
+          void initNetConf()
+            .then((data) => {
+              this.netConf.value = data
+            })
+            .catch(() => {})
         },
         1000 * 60 * 5,
       )
     }
   }
 
-  stop() {
-    this.workflow?.stop()
+  openWorkspace(): void {
+    this.workspaceOpen.value = true
   }
-  reset() {
-    this.workflow?.reset()
+
+  closeWorkspace(): void {
+    this.workspaceOpen.value = false
   }
+
   async notification(
     msg: string,
     opt?: {

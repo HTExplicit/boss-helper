@@ -5,7 +5,12 @@ import { DeliveryRuntime } from '@/composables/useDeliveryRuntime'
 import type { JobData } from '@/composables/useHelper'
 import type { useSettings } from '@/composables/useSettings'
 import { DeliverySession } from '@/domain/delivery'
-import { screenAdvancedJobs, screenBasicJobs, type ScreeningJob } from '@/domain/filtering'
+import {
+  screenAdvancedJobs,
+  screenBasicJobs,
+  ScreeningSourceBlockedError,
+  type ScreeningJob,
+} from '@/domain/filtering'
 import { createDefaultSettings, type SettingsStorage } from '@/domain/settings'
 
 class MemoryStorage implements SettingsStorage {
@@ -24,8 +29,8 @@ class MemoryStorage implements SettingsStorage {
   }
 }
 
-const SCREENING_KEY = 'local:boss-helper:screening:v3:user-1'
-const SESSION_KEY = 'local:boss-helper:delivery-session:v3:user-1'
+const SCREENING_KEY = 'local:boss-helper:screening:v4:user-1'
+const SESSION_KEY = 'local:boss-helper:delivery-session:v4:user-1'
 
 class ReorderingStorage extends MemoryStorage {
   private blockedKey: string | null = null
@@ -205,7 +210,7 @@ describe('DeliveryRuntime restoration', () => {
     expect(runtime.phase.value).toBe('delivering')
   })
 
-  it('discards legacy three-state cache before creating a fresh v3 snapshot', async () => {
+  it('discards V2/V3 task caches and creates V4 state only after explicit screening', async () => {
     const settings = reactive(createDefaultSettings())
     const settingsStore = {
       settings,
@@ -216,6 +221,8 @@ describe('DeliveryRuntime restoration', () => {
     const storage = new MemoryStorage()
     storage.data.set('local:boss-helper:screening:v2:user-1', { legacy: true })
     storage.data.set('local:boss-helper:delivery-session:v2:user-1', { legacy: true })
+    storage.data.set('local:boss-helper:screening:v3:user-1', { legacy: true })
+    storage.data.set('local:boss-helper:delivery-session:v3:user-1', { legacy: true })
     const runtime = new DeliveryRuntime({
       accountId: () => 'user-1',
       jobs: ref([job('boss::job-1')]),
@@ -230,6 +237,12 @@ describe('DeliveryRuntime restoration', () => {
 
     expect(storage.data.has('local:boss-helper:screening:v2:user-1')).toBe(false)
     expect(storage.data.has('local:boss-helper:delivery-session:v2:user-1')).toBe(false)
+    expect(storage.data.has('local:boss-helper:screening:v3:user-1')).toBe(false)
+    expect(storage.data.has('local:boss-helper:delivery-session:v3:user-1')).toBe(false)
+    expect(runtime.screening.value).toBeNull()
+    expect(storage.data.has(SCREENING_KEY)).toBe(false)
+
+    await runtime.preScreen()
     expect(storage.data.has(SCREENING_KEY)).toBe(true)
   })
 
@@ -262,6 +275,39 @@ describe('DeliveryRuntime restoration', () => {
     expect(runtime.sessionSnapshot.value?.jobKeys).toEqual(['boss::job-1'])
   })
 
+  it('persists user queue exclusions and creates a session from selected jobs only', async () => {
+    const settings = reactive(createDefaultSettings())
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => true),
+      init: async () => {},
+    } as unknown as ReturnType<typeof useSettings>
+    const storage = new MemoryStorage()
+    const runtime = new DeliveryRuntime({
+      accountId: () => 'user-1',
+      jobs: ref([job('boss::job-1'), job('boss::job-2')]),
+      storage,
+      settingsStore,
+      loadDetails: vi.fn(),
+      postDelivery: vi.fn().mockResolvedValue({ code: 0 }),
+      classifyError: () => 'ordinary',
+    })
+
+    await runtime.handleJobsChanged()
+    await runtime.preScreen()
+    expect(runtime.counts.value).toMatchObject({ passed: 2, selected: 2 })
+
+    await runtime.setJobSelected('boss::job-2', false)
+
+    expect(runtime.counts.value.selected).toBe(1)
+    expect(storage.data.get(SCREENING_KEY) as { deliverySelections: unknown }).toMatchObject({
+      deliverySelections: { 'boss::job-2': false },
+    })
+    runtime.requestDelivery()
+    expect(runtime.sessionSnapshot.value?.jobKeys).toEqual(['boss::job-1'])
+  })
+
   it('hides every non-passing job unless excluded jobs are explicitly shown', async () => {
     const settings = reactive(createDefaultSettings())
     const settingsStore = {
@@ -282,6 +328,7 @@ describe('DeliveryRuntime restoration', () => {
     })
 
     await runtime.handleJobsChanged()
+    await runtime.preScreen()
     runtime.screening.value = {
       ...runtime.screening.value!,
       stage: 'advanced',
@@ -345,6 +392,7 @@ describe('DeliveryRuntime restoration', () => {
       init: async () => {},
     } as unknown as ReturnType<typeof useSettings>
     const pass = job('boss::job-pass')
+    pass.salary = '15-20K'
     const review = job('boss::job-review')
     review.salary = '面议'
     const runtime = new DeliveryRuntime({
@@ -420,6 +468,7 @@ describe('DeliveryRuntime restoration', () => {
       init: async () => {},
     } as unknown as ReturnType<typeof useSettings>
     const pass = job('boss::job-pass')
+    pass.salary = '15-20K'
     const review = job('boss::job-review')
     review.salary = '面议'
     const jobs = ref([pass, review])
@@ -726,7 +775,7 @@ describe('DeliveryRuntime restoration', () => {
     })
   })
 
-  it('serializes screening writes so an older snapshot cannot overwrite a newer page', async () => {
+  it('removes an in-flight stale screening write before screening the newer page', async () => {
     const settings = reactive(createDefaultSettings())
     const settingsStore = {
       settings,
@@ -748,15 +797,18 @@ describe('DeliveryRuntime restoration', () => {
 
     await runtime.handleJobsChanged()
     storage.beginReordering(SCREENING_KEY)
-    jobs.value = [job('boss::job-old')]
-    const oldRefresh = runtime.handleJobsChanged()
+    const oldScreening = runtime.preScreen()
     await vi.waitFor(() => expect(storage.startedWrites).toBe(1))
 
     jobs.value = [job('boss::job-new')]
-    const newRefresh = runtime.handleJobsChanged()
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await runtime.handleJobsChanged()
     storage.releaseFirstWrite()
-    await Promise.all([oldRefresh, newRefresh])
+    await oldScreening
+
+    expect(runtime.screening.value).toBeNull()
+    expect(storage.data.has(SCREENING_KEY)).toBe(false)
+
+    await runtime.preScreen()
 
     expect(storage.finishedWrites).toBe(2)
     expect(
@@ -1105,5 +1157,118 @@ describe('DeliveryRuntime restoration', () => {
     expect(succeeded).toHaveBeenCalledOnce()
     expect(phaseChanged).toHaveBeenCalledWith('completed', expect.any(Object))
     expect(runtime.sessionSnapshot.value).toMatchObject({ successCount: 1, failureCount: 0 })
+  })
+
+  it('flushes pending settings before validating and creating a screening snapshot', async () => {
+    const settings = reactive(createDefaultSettings())
+    settings.filter.jobTitle.enabled = true
+    const flush = vi.fn(async () => {
+      settings.filter.jobTitle.keywords = ['Vue']
+    })
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => settings.filter.jobTitle.keywords.length > 0),
+      init: async () => {},
+      flush,
+    } as unknown as ReturnType<typeof useSettings>
+    const runtime = new DeliveryRuntime({
+      accountId: () => 'user-1',
+      jobs: ref([job('boss::job-1')]),
+      storage: new MemoryStorage(),
+      settingsStore,
+      loadDetails: vi.fn(),
+      postDelivery: vi.fn().mockResolvedValue({ code: 0 }),
+      classifyError: () => 'ordinary',
+    })
+
+    await runtime.handleJobsChanged()
+    await runtime.preScreen()
+
+    expect(flush).toHaveBeenCalledOnce()
+    expect(runtime.screening.value?.configurationErrors).toEqual([])
+    expect(runtime.counts.value.passed).toBe(1)
+  })
+
+  it('cancels remaining detail checks without publishing a partial passing snapshot', async () => {
+    const settings = reactive(createDefaultSettings())
+    settings.filter.jobDescription.enabled = true
+    settings.filter.jobDescription.mode = 'include'
+    settings.filter.jobDescription.keywords = ['Vue']
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => true),
+      init: async () => {},
+    } as unknown as ReturnType<typeof useSettings>
+    const firstDetails = deferred<ReturnType<typeof jobDetails>>()
+    const loadDetails = vi.fn(() => firstDetails.promise)
+    const storage = new MemoryStorage()
+    const runtime = new DeliveryRuntime({
+      accountId: () => 'user-1',
+      jobs: ref([job('boss::job-1'), job('boss::job-2')]),
+      storage,
+      settingsStore,
+      loadDetails,
+      postDelivery: vi.fn().mockResolvedValue({ code: 0 }),
+      classifyError: () => 'ordinary',
+    })
+
+    await runtime.handleJobsChanged()
+    const screening = runtime.preScreen()
+    await vi.waitFor(() => expect(loadDetails).toHaveBeenCalledOnce())
+    expect(runtime.screeningProgress.value).toMatchObject({
+      stage: 'details',
+      total: 2,
+      completed: 0,
+      currentJobName: 'Vue 前端工程师',
+      cancelling: false,
+    })
+
+    runtime.cancelScreening()
+    expect(runtime.screeningProgress.value?.cancelling).toBe(true)
+    firstDetails.resolve(jobDetails())
+    await screening
+
+    expect(loadDetails).toHaveBeenCalledOnce()
+    expect(runtime.phase.value).toBe('idle')
+    expect(runtime.screening.value).toBeNull()
+    expect(runtime.screeningProgress.value).toBeNull()
+    expect(storage.data.has(SCREENING_KEY)).toBe(false)
+  })
+
+  it('enters a stable error stage and stops after a detail risk-control response', async () => {
+    const settings = reactive(createDefaultSettings())
+    settings.filter.jobDescription.enabled = true
+    settings.filter.jobDescription.mode = 'include'
+    settings.filter.jobDescription.keywords = ['Vue']
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => true),
+      init: async () => {},
+    } as unknown as ReturnType<typeof useSettings>
+    const loadDetails = vi.fn(async () => {
+      throw new ScreeningSourceBlockedError('BOSS 暂时限制了岗位详情读取')
+    })
+    const storage = new MemoryStorage()
+    const runtime = new DeliveryRuntime({
+      accountId: () => 'user-1',
+      jobs: ref([job('boss::job-1'), job('boss::job-2')]),
+      storage,
+      settingsStore,
+      loadDetails,
+      postDelivery: vi.fn().mockResolvedValue({ code: 0 }),
+      classifyError: () => 'ordinary',
+    })
+
+    await runtime.handleJobsChanged()
+    await runtime.preScreen()
+
+    expect(loadDetails).toHaveBeenCalledOnce()
+    expect(runtime.phase.value).toBe('error')
+    expect(runtime.error.value).toBe('BOSS 暂时限制了岗位详情读取')
+    expect(runtime.screening.value).toBeNull()
+    expect(storage.data.has(SCREENING_KEY)).toBe(false)
   })
 })

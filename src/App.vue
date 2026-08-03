@@ -1,149 +1,263 @@
 <script lang="ts" setup>
-import { TabsItem } from '@nuxt/ui'
-import { computed, onMounted, ref } from 'vue'
+import { useFavicon, useTitle } from '@vueuse/core'
+import { computed, nextTick, onBeforeUnmount, ref, watch, watchEffect } from 'vue'
 
 import ChatBox from '@/components/ChatBox.vue'
 import Version from '@/components/Menu/Version.vue'
-import About from '@/components/Tabs/About.vue'
-import Logs from '@/components/Tabs/Logs.vue'
+import Activity from '@/components/Tabs/Activity.vue'
 import Settings from '@/components/Tabs/Settings.vue'
 import Workbench from '@/components/Tabs/Workbench.vue'
-import { useConf } from '@/composables/conf'
-import { useModel } from '@/composables/useModel'
+import type { SourceState } from '@/composables/useDeliveryRuntime'
+import { useHelper, VITE_VERSION } from '@/composables/useHelper'
 import { useSettings } from '@/composables/useSettings'
+import type { DeliveryPhase } from '@/domain/delivery'
 
-import { useHelper, VITE_VERSION } from './composables/useHelper'
-
-const model = useModel()
-const conf = useConf()
 const helper = useHelper()
-const { todayData } = helper.statistics
 const settingsStore = useSettings()
 const appearance = computed(() => settingsStore.settings.appearance)
-
-const items = computed<TabsItem[]>(() => {
-  const configs = [
-    { slot: 'workbench', label: '工作台' },
-    { slot: 'settings', label: '设置' },
-    { slot: 'logs', label: '日志' },
-    { slot: 'about', label: '关于' },
-  ] satisfies (TabsItem | boolean | null | undefined | '')[]
-
-  return configs.filter((item) => !!item) as TabsItem[]
-})
-
 const container = ref<HTMLElement>()
-
-const chatOpen = ref(appearance.value.defaultShowChatBox)
-
-onMounted(() => {
-  void conf.confInit()
-  void settingsStore.init()
-  void model.initModel()
-  chatOpen.value = appearance.value.defaultShowChatBox
-})
-
-function tagOpen(url: string) {
-  window.open(url)
-}
-
-const isDot = computed(() => {
-  return (helper.netConf.value?.version ?? '0') > VITE_VERSION
-})
-
+const workspace = ref<HTMLElement>()
+const chatOpen = ref(false)
 const overlay = useOverlay()
 
-function openStore() {
-  overlay
-    .create(Version, {
-      destroyOnClose: true,
-    })
-    .open()
+const pages = [
+  { value: 'task', label: '投递任务', icon: 'i-lucide-route' },
+  { value: 'activity', label: '运行记录', icon: 'i-lucide-activity' },
+  { value: 'settings', label: '设置', icon: 'i-lucide-settings-2' },
+] as const
+type Page = (typeof pages)[number]['value']
+const activePage = ref<Page>('task')
+const settingsSection = ref<string | undefined>()
+
+const phaseLabels: Record<DeliveryPhase, string> = {
+  idle: '空闲',
+  screening: '筛选中',
+  ready: '可投递',
+  confirming: '待确认',
+  countdown: '倒计时',
+  delivering: '投递中',
+  paused: '已暂停',
+  reviewing: '待复核',
+  completed: '已完成',
+  error: '任务错误',
+}
+const sourceLabels: Record<SourceState, string> = {
+  unsupported: '当前页面不可用',
+  loading: '正在连接岗位页',
+  ready: '岗位来源已连接',
+  empty: '当前列表为空',
+  error: '岗位来源异常',
+}
+const sourceStatus = computed(() => sourceLabels[helper.sourceState.value])
+const accountName = computed(() => {
+  try {
+    return helper.userInfo.name || '当前账号'
+  } catch {
+    return '当前账号'
+  }
+})
+const updateAvailable = computed(() => (helper.netConf.value?.version ?? '0') > VITE_VERSION)
+
+const title = useTitle(undefined, { observe: true })
+const favicon = useFavicon()
+const originalTitle = title.value
+const originalFavicon = favicon.value
+let previousOverflow = ''
+let previousBodyOverflow = ''
+
+watch(
+  () => helper.workspaceOpen.value,
+  async (open, wasOpen) => {
+    if (open) {
+      if (!wasOpen) {
+        previousOverflow = document.documentElement.style.overflow
+        previousBodyOverflow = document.body.style.overflow
+        chatOpen.value = appearance.value.defaultShowChatBox
+      }
+      if (
+        ['screening', 'confirming', 'countdown', 'delivering', 'paused', 'reviewing'].includes(
+          helper.deliveryRuntime.phase.value,
+        )
+      ) {
+        activePage.value = 'task'
+      }
+      document.documentElement.style.overflow = 'hidden'
+      document.body.style.overflow = 'hidden'
+      await nextTick()
+      workspace.value?.focus({ preventScroll: true })
+      return
+    }
+    document.documentElement.style.overflow = previousOverflow
+    document.body.style.overflow = previousBodyOverflow
+    chatOpen.value = false
+    await nextTick()
+    container.value?.querySelector<HTMLElement>('.bh-launcher')?.focus({ preventScroll: true })
+  },
+  { immediate: true },
+)
+
+watch(
+  () => appearance.value.changeIcon,
+  (enabled) => {
+    favicon.value = enabled ? 'https://onlinecalculator.cc/public/favicon.svg' : originalFavicon
+  },
+  { immediate: true },
+)
+
+watchEffect(() => {
+  title.value = appearance.value.dynamicTitle
+    ? `${helper.statistics.todayData.success}/${settingsStore.settings.delivery.limit} - 在线计算器`
+    : originalTitle
+})
+
+onBeforeUnmount(() => {
+  document.documentElement.style.overflow = previousOverflow
+  document.body.style.overflow = previousBodyOverflow
+  title.value = originalTitle
+  favicon.value = originalFavicon
+})
+
+function openStore(): void {
+  overlay.create(Version, { destroyOnClose: true }).open()
+}
+
+function openSettings(section?: string): void {
+  settingsSection.value = section
+  activePage.value = 'settings'
 }
 </script>
 
 <template>
-  <div
-    class="shadow-wrapper w-284 max-w-[calc(100vw-2rem)] min-w-0 m-4 sm:m-10 mx-auto mb-24"
-    :style="{
-      marginRight:
-        appearance.leftChat && appearance.contentOffset != 25
-          ? `${appearance.contentOffset}%`
-          : undefined,
-      marginLeft:
-        !appearance.leftChat && appearance.contentOffset != 25
-          ? `${appearance.contentOffset}%`
-          : undefined,
-    }"
-    ref="container"
-  >
+  <div ref="container" class="bh-root">
     <UApp :portal="container" :toaster="{ position: 'top-right', ui: { viewport: 'z-100000' } }">
-      <div>
-        <div class="rounded-lg pt-3 pb-6 px-4 bg-default flex flex-col">
-          <div class="flex gap-2 items-center">
-            <span class="text-xl">{{ !appearance.hideHeader ? 'BossHelper' : 'Helper' }}</span>
-            <UChip :show="isDot">
-              <UButton color="primary" variant="subtle" @click="openStore" size="xs">
-                v{{ VITE_VERSION }} {{ isDot ? ' 有更新' : '' }}
-              </UButton>
-            </UChip>
-            <span v-if="todayData.total > 0" style="margin-right: 15px">
-              今日投递: {{ todayData.success }}/{{ settingsStore.settings.delivery.limit }}
+      <button
+        v-if="!helper.workspaceOpen.value"
+        class="bh-launcher"
+        type="button"
+        title="打开 BossHelper 工作台"
+        aria-label="打开 BossHelper 工作台"
+        @click="helper.openWorkspace()"
+      >
+        <svg aria-hidden="true" viewBox="0 0 32 32">
+          <path d="M8 7v15.5a2 2 0 0 0 2 2h14" />
+          <path d="m12 17 4 4 8-10" />
+          <circle cx="8" cy="7" r="2" />
+        </svg>
+      </button>
+
+      <div
+        v-else
+        ref="workspace"
+        class="bh-workspace"
+        role="dialog"
+        aria-modal="true"
+        aria-label="BossHelper 工作台"
+        tabindex="-1"
+        @keydown.esc="helper.closeWorkspace()"
+      >
+        <header class="bh-workspace-header">
+          <div class="bh-brand">
+            <span class="bh-brand__mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" role="img">
+                <path d="M7 8.5h8.5a4 4 0 0 1 4 4v1" />
+                <path d="M7 15.5h12a4 4 0 0 1 4 4V23" />
+                <path d="m18.5 22 3 3 5-6" />
+                <circle cx="7" cy="8.5" r="2" />
+                <circle cx="7" cy="15.5" r="2" />
+              </svg>
             </span>
-            <span v-if="helper.workflow && helper.workflow.total.value > 0">
-              当前页面处理: {{ helper.workflow.current.value + 1 }}/{{
-                helper.workflow.total.value
-              }}
+            <div class="bh-brand__copy">
+              <h1>BossHelper</h1>
+              <p>{{ accountName }}</p>
+            </div>
+          </div>
+
+          <div class="bh-header-status" aria-label="工作台状态">
+            <span
+              class="bh-status"
+              :data-state="helper.sourceState.value === 'ready' ? 'pass' : 'review'"
+            >
+              {{ sourceStatus }}
+            </span>
+            <span class="bh-status" data-state="info">
+              {{ phaseLabels[helper.deliveryRuntime.phase.value] }}
             </span>
           </div>
 
-          <div v-if="helper.netConf.value && helper.netConf.value.notification" class="netAlerts">
-            <template
-              v-for="item in helper.netConf.value.notification.filter(
-                (item) => item.type === 'alert',
-              )"
-              :key="item.key ?? item.data.title"
+          <div class="bh-header-actions">
+            <button
+              class="bh-icon-button"
+              type="button"
+              title="处理记录"
+              aria-label="处理记录"
+              @click="chatOpen = !chatOpen"
             >
-              <Alert :id="`netConf-${item.key}`" v-bind="item.data" />
-            </template>
+              <UIcon name="i-lucide-message-square-text" aria-hidden="true" />
+            </button>
+            <button
+              class="bh-icon-button"
+              type="button"
+              title="最小化工作台"
+              aria-label="最小化工作台"
+              @click="helper.closeWorkspace()"
+            >
+              <UIcon name="i-lucide-minus" aria-hidden="true" />
+            </button>
           </div>
-          <UTabs
-            :items="items"
-            variant="link"
-            :ui="{ list: 'items-center' }"
-            :unmount-on-hide="false"
-          >
-            <template #workbench><Workbench /></template>
-            <template #settings><Settings /></template>
-            <template #logs><Logs /></template>
-            <template #about><About /></template>
-            <template #list-trailing>
-              <UButton
-                class="ml-2"
-                size="xs"
-                color="primary"
-                @click.stop="
-                  () => {
-                    chatOpen = !chatOpen
-                  }
-                "
+        </header>
+
+        <div class="bh-workspace-body">
+          <aside class="bh-primary-sidebar">
+            <nav class="bh-primary-nav" aria-label="工作台导航">
+              <button
+                v-for="page in pages"
+                :key="page.value"
+                class="bh-primary-nav__item"
+                data-app-nav
+                :data-active="activePage === page.value"
+                :aria-current="activePage === page.value ? 'page' : undefined"
+                type="button"
+                @click="activePage = page.value"
               >
-                对话
-              </UButton>
-              <UButton
-                v-if="helper.netConf.value?.feedback"
-                class="ml-2"
-                size="xs"
-                color="info"
-                @click.stop="tagOpen(helper.netConf.value.feedback)"
+                <UIcon :name="page.icon" aria-hidden="true" />
+                <span>{{ page.label }}</span>
+              </button>
+            </nav>
+            <button class="bh-version-button" type="button" @click="openStore">
+              <span>v{{ VITE_VERSION }}</span>
+              <span v-if="updateAvailable" class="bh-status" data-state="review">有更新</span>
+            </button>
+          </aside>
+
+          <main class="bh-workspace-main">
+            <div v-if="helper.netConf.value?.notification" class="bh-net-notices">
+              <template
+                v-for="item in helper.netConf.value.notification.filter(
+                  (notification) => notification.type === 'alert',
+                )"
+                :key="item.key ?? item.data.title"
               >
-                反馈
-              </UButton>
-            </template>
-          </UTabs>
+                <Alert :id="`netConf-${item.key}`" v-bind="item.data" />
+              </template>
+            </div>
+
+            <Workbench
+              v-if="activePage === 'task'"
+              @open-settings="openSettings"
+              @open-activity="activePage = 'activity'"
+            />
+            <Activity v-else-if="activePage === 'activity'" />
+            <Settings v-else :initial-section="settingsSection" />
+          </main>
         </div>
       </div>
-      <ChatBox v-model:open="chatOpen" />
+
+      <ChatBox
+        v-if="helper.workspaceOpen.value"
+        v-model:open="chatOpen"
+        :helper="helper"
+        :settings-store="settingsStore"
+      />
     </UApp>
   </div>
 </template>

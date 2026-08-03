@@ -72,6 +72,19 @@ describe('initializeSettings', () => {
     expect(storage.data.has('local:sameCompany')).toBe(true)
   })
 
+  it('repairs salary boundaries that were mistakenly stored as yuan instead of K', async () => {
+    const storage = new MemoryStorage()
+    const existing = createDefaultSettings()
+    existing.filter.salary = { enabled: true, min: 7000, max: 14000 }
+    storage.data.set(SETTINGS_V2_KEY, existing)
+
+    const settings = await initializeSettings(storage)
+
+    expect(settings.filter.salary).toEqual({ enabled: true, min: 7, max: 14 })
+    expect(storage.data.get(SETTINGS_V2_KEY)).toEqual(settings)
+    expect(normalizeSettings(settings).filter.salary).toEqual({ enabled: true, min: 7, max: 14 })
+  })
+
   it('deep-merges and persists defaults added after an older V2 document', async () => {
     const storage = new MemoryStorage()
     storage.data.set(SETTINGS_V2_KEY, {
@@ -86,6 +99,12 @@ describe('initializeSettings', () => {
       limit: 88,
       countdownSeconds: 3,
       intervalSeconds: 5,
+    })
+    expect(settings.filter.direction).toEqual({
+      enabled: false,
+      targetKeywords: [],
+      excludeKeywords: [],
+      excludeScopes: ['job-title', 'skills', 'job-description'],
     })
     expect(settings.filter.jobTitle.enabled).toBe(false)
     expect(storage.data.get(SETTINGS_V2_KEY)).toEqual(settings)
@@ -105,6 +124,11 @@ describe('normalizeSettings', () => {
     expect(settings.revision).toBe(4)
     expect(settings.filter.showExcluded).toBe(true)
     expect(settings.filter.sameHr).toBe(true)
+    expect(settings.filter.direction.excludeScopes).toEqual([
+      'job-title',
+      'skills',
+      'job-description',
+    ])
     expect(settings.delivery).toMatchObject({ limit: 42, countdownSeconds: 3 })
     expect(settings).not.toHaveProperty('unknown')
     expect(settings.filter).not.toHaveProperty('unknown')

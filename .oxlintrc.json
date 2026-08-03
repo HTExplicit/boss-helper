@@ -9,5 +9,5 @@
       }
     ]
   },
-  "ignorePatterns": ["*.min.js"]
+  "ignorePatterns": ["*.min.js", ".omo/**", "artifacts/**"]
 }

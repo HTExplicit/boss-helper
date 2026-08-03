@@ -1,19 +1,22 @@
 import { computed, reactive, ref, watch } from 'vue'
 
-import { validateFilterSettings } from '@/domain/filtering'
+import { validateFilterSettingsIssues } from '@/domain/filtering'
 import {
   SETTINGS_V2_KEY,
   SerialSettingsWriter,
   clearSettingsData,
+  createScreeningConfigurationDraft,
   createDefaultSettings,
   initializeSettings,
+  mergeScreeningConfigurationDraft,
   normalizeSettings,
   redactSettingsForExport,
-  validateOperationalSettings,
+  validateOperationalSettingsIssues,
   type SaveState,
   type SettingsDataCategory,
   type SettingsStorage,
   type SettingsV2,
+  type ScreeningConfigurationDraft,
 } from '@/domain/settings'
 import { counter } from '@/message'
 
@@ -96,18 +99,22 @@ watch(
   { deep: true, flush: 'sync' },
 )
 
-const filterValidationErrors = computed(() => validateFilterSettings(settings))
-const operationalValidationErrors = computed(() => validateOperationalSettings(settings))
-const validationErrors = computed(() => [
-  ...filterValidationErrors.value.map((item) => item.reason),
-  ...operationalValidationErrors.value,
+const filterValidationErrors = computed(() => validateFilterSettingsIssues(settings))
+const operationalValidationErrors = computed(() => validateOperationalSettingsIssues(settings))
+const screeningValidationErrors = computed(() => [
+  ...filterValidationErrors.value,
+  ...operationalValidationErrors.value.filter((issue) => issue.scope === 'screening'),
 ])
-const canScreen = computed(
-  () =>
-    initialized.value &&
-    !['pending', 'saving', 'error'].includes(saveState.status) &&
-    validationErrors.value.length === 0,
+const deliveryValidationErrors = computed(() =>
+  operationalValidationErrors.value.filter(
+    (issue) => issue.scope === 'delivery' || issue.scope === 'message',
+  ),
 )
+const validationErrors = computed(() => [
+  ...screeningValidationErrors.value,
+  ...deliveryValidationErrors.value,
+])
+const canScreen = computed(() => initialized.value)
 
 async function init(): Promise<void> {
   if (initialized.value) return
@@ -145,6 +152,15 @@ function resetSettings(): void {
   replaceSettings(createDefaultSettings())
 }
 
+function getScreeningConfigurationDraft(): ScreeningConfigurationDraft {
+  return createScreeningConfigurationDraft(settings)
+}
+
+async function applyScreeningConfigurationDraft(draft: ScreeningConfigurationDraft): Promise<void> {
+  replaceSettings(mergeScreeningConfigurationDraft(settings, draft))
+  await flush()
+}
+
 async function clearData(category: SettingsDataCategory): Promise<string[]> {
   return clearSettingsData(storage, category)
 }
@@ -156,6 +172,8 @@ export function useSettings() {
     saveState,
     filterValidationErrors,
     operationalValidationErrors,
+    screeningValidationErrors,
+    deliveryValidationErrors,
     validationErrors,
     canScreen,
     init,
@@ -163,6 +181,8 @@ export function useSettings() {
     exportSettings,
     importSettings,
     resetSettings,
+    getScreeningConfigurationDraft,
+    applyScreeningConfigurationDraft,
     clearData,
     storage,
   }

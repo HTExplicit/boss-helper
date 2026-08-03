@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, reactive, ref } from 'vue'
 
 import { createDefaultSettings } from '@/domain/settings'
+import type { SettingsV2 } from '@/domain/settings'
 
 const state = vi.hoisted(() => ({
   exportJson: vi.fn(),
@@ -19,9 +20,6 @@ vi.mock('@/utils/jsonImportExport', () => ({
   exportJson: state.exportJson,
   importJson: state.importJson,
 }))
-vi.mock('@/components/Tabs/AI.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/Tabs/Config.vue', () => ({ default: { template: '<div />' } }))
-
 const AccordionStub = defineComponent({
   name: 'UAccordion',
   props: { items: { type: Array, default: () => [] } },
@@ -35,25 +33,42 @@ const AccordionStub = defineComponent({
 })
 
 let Settings: (typeof import('@/components/Tabs/Settings.vue'))['default']
+let settings: SettingsV2
+let importSettingsMock: ReturnType<typeof vi.fn>
+let clearDataMock: ReturnType<typeof vi.fn>
+let clearCachedStateMock: ReturnType<typeof vi.fn>
 
 beforeAll(async () => {
+  settings = reactive(createDefaultSettings())
+  importSettingsMock = vi.fn()
+  clearDataMock = vi.fn().mockResolvedValue(['key-1'])
+  clearCachedStateMock = vi.fn().mockResolvedValue(undefined)
   state.settingsStore = {
-    settings: reactive(createDefaultSettings()),
+    settings,
     saveState: reactive({
       status: 'saving',
       revision: 2,
       persistedRevision: 1,
       error: null,
     }),
-    validationErrors: ref(['岗位名已启用，但关键词为空']),
-    operationalValidationErrors: ref(['每日投递上限必须在 1 到 150 之间']),
+    validationErrors: ref([]),
+    operationalValidationErrors: ref([]),
+    deliveryValidationErrors: ref([
+      {
+        scope: 'delivery',
+        field: 'delivery.limit',
+        message: '每日投递上限必须在 1 到 150 之间',
+      },
+    ]),
     exportSettings: vi.fn().mockReturnValue(createDefaultSettings()),
-    importSettings: vi.fn(),
+    importSettings: importSettingsMock,
     resetSettings: vi.fn(),
-    clearData: vi.fn().mockResolvedValue(['key-1']),
+    clearData: clearDataMock,
   }
   state.statistics = { getStatistics: vi.fn().mockResolvedValue('{"t":{},"s":[]}') }
-  state.helper = { deliveryRuntime: { clearCachedState: vi.fn().mockResolvedValue(undefined) } }
+  state.helper = {
+    deliveryRuntime: { phase: ref('idle'), clearCachedState: clearCachedStateMock },
+  }
   state.importJson.mockResolvedValue(createDefaultSettings())
   vi.stubGlobal('useToast', () => ({ add: vi.fn() }))
   Settings = (await import('@/components/Tabs/Settings.vue')).default
@@ -66,6 +81,7 @@ function mountSettings() {
         UAccordion: AccordionStub,
         UBadge: { template: '<span><slot /></span>' },
         UButton: { template: '<button v-bind="$attrs"><slot /></button>' },
+        UIcon: true,
         UFormField: { template: '<label><slot /></label>' },
         USwitch: true,
         UInput: true,
@@ -91,10 +107,14 @@ describe('Settings V2 center', () => {
   it('shows all settings groups, save state and validation errors', () => {
     const wrapper = mountSettings()
 
-    const labels = (
-      wrapper.getComponent(AccordionStub).props('items') as Array<{ label: string }>
-    ).map((item) => item.label)
-    expect(labels).toEqual(['投递', '消息', 'AI', '外观', '数据'])
+    expect(wrapper.findAll('[data-settings-category]').map((item) => item.text())).toEqual([
+      '投递与安全',
+      '招呼语',
+      '集成服务',
+      '隐私与界面',
+      '数据',
+    ])
+    expect(wrapper.get('[data-testid="settings-nav"]').attributes('aria-label')).toBe('设置分类')
     expect(wrapper.text()).toContain('保存中')
     expect(wrapper.text()).toContain('每日投递上限必须在 1 到 150 之间')
     expect(wrapper.text()).not.toContain('岗位名已启用，但关键词为空')
@@ -111,13 +131,48 @@ describe('Settings V2 center', () => {
     await flushPromises()
 
     expect(state.exportJson).toHaveBeenCalledTimes(2)
-    expect((state.settingsStore as any).importSettings).toHaveBeenCalledOnce()
+    expect(importSettingsMock).toHaveBeenCalledOnce()
 
     await wrapper.get('[data-testid="clear-screening"]').trigger('click')
     await wrapper.get('[data-testid="confirm-data-action"]').trigger('click')
     await flushPromises()
 
-    expect((state.settingsStore as any).clearData).toHaveBeenCalledWith('screening')
-    expect((state.helper as any).deliveryRuntime.clearCachedState).toHaveBeenCalledOnce()
+    expect(clearDataMock).toHaveBeenCalledWith('screening')
+    expect(clearCachedStateMock).toHaveBeenCalledOnce()
+  })
+
+  it('explains the impact before deleting an AI model that is currently selected', async () => {
+    settings.ai.models.push({
+      id: 'active-model',
+      name: '当前模型',
+      baseUrl: 'https://example.test/v1',
+      model: 'demo-model',
+      apiKey: '',
+    })
+    settings.ai.filteringModel = 'active-model'
+    const wrapper = mountSettings()
+
+    await wrapper.get('[data-testid="remove-model-active-model"]').trigger('click')
+
+    expect(settings.ai.models).toHaveLength(1)
+    expect(wrapper.text()).toContain('AI 筛选将停止使用此模型')
+
+    await wrapper.get('[data-testid="confirm-data-action"]').trigger('click')
+    expect(settings.ai.models).toHaveLength(0)
+    expect(settings.ai.filteringModel).toBe('')
+  })
+
+  it('locks task-critical settings and destructive data actions while running', async () => {
+    ;(state.helper as any).deliveryRuntime.phase.value = 'delivering'
+    const wrapper = mountSettings()
+
+    expect(wrapper.text()).toContain('先回到任务页暂停后再修改')
+    expect(wrapper.get('[data-setting-section="delivery"] fieldset').attributes()).toHaveProperty(
+      'disabled',
+    )
+    expect(wrapper.get('[data-testid="import-settings"]').attributes()).toHaveProperty('disabled')
+    expect(wrapper.get('[data-testid="clear-screening"]').attributes()).toHaveProperty('disabled')
+
+    ;(state.helper as any).deliveryRuntime.phase.value = 'idle'
   })
 })

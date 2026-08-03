@@ -1,4 +1,4 @@
-import { effectiveFilterResult, type ScreeningSnapshot } from './filtering'
+import { selectedDeliveryJobKeys, type ScreeningSnapshot } from './filtering'
 import type { SettingsStorage } from './settings'
 
 export type DeliveryPhase =
@@ -61,9 +61,7 @@ export class DeliverySession {
     maxJobs = Number.POSITIVE_INFINITY,
   ): DeliverySession {
     const now = Date.now()
-    const passingJobKeys = Object.entries(screening.results)
-      .filter(([jobKey]) => effectiveFilterResult(screening, jobKey) === 'pass')
-      .map(([jobKey]) => jobKey)
+    const passingJobKeys = selectedDeliveryJobKeys(screening)
     const jobKeys = Number.isFinite(maxJobs)
       ? passingJobKeys.slice(0, Math.max(0, Math.trunc(maxJobs)))
       : passingJobKeys
@@ -101,11 +99,9 @@ export class DeliverySession {
     }
 
     const existing = new Set(this.snapshot.jobKeys)
-    const passingJobKeys = Object.entries(screening.results)
-      .filter(
-        ([jobKey]) => effectiveFilterResult(screening, jobKey) === 'pass' && !existing.has(jobKey),
-      )
-      .map(([jobKey]) => jobKey)
+    const passingJobKeys = selectedDeliveryJobKeys(screening).filter(
+      (jobKey) => !existing.has(jobKey),
+    )
     const additions = Number.isFinite(maxJobs)
       ? passingJobKeys.slice(0, Math.max(0, Math.trunc(maxJobs)))
       : passingJobKeys

@@ -8,7 +8,7 @@ import {
   restoreDeliverySession,
   type DeliverySessionSnapshot,
 } from '@/domain/delivery'
-import { resolveReview, type ScreeningSnapshot } from '@/domain/filtering'
+import { resolveReview, setDeliverySelected, type ScreeningSnapshot } from '@/domain/filtering'
 import type { SettingsStorage } from '@/domain/settings'
 
 function screening(jobKeys: string[]): ScreeningSnapshot {
@@ -24,6 +24,7 @@ function screening(jobKeys: string[]): ScreeningSnapshot {
     statistics: { pass: jobKeys.length, exclude: 0, review: 0, error: 0 },
     configurationErrors: [],
     reviewOverrides: {},
+    deliverySelections: {},
     primaryReasons: [],
   }
 }
@@ -152,6 +153,15 @@ describe('DeliverySession', () => {
 
     expect(session.snapshot.jobKeys).toEqual(['job-1', 'job-2'])
     expect(session.snapshot.currentJobKey).toBe('job-1')
+  })
+
+  it('creates the queue from default-selected passing jobs after user exclusions', () => {
+    const snapshot = screening(['job-1', 'job-2', 'job-3'])
+    setDeliverySelected(snapshot, 'job-2', false)
+
+    const session = DeliverySession.create(snapshot, 3)
+
+    expect(session.snapshot.jobKeys).toEqual(['job-1', 'job-3'])
   })
 
   it('waits for review and continues with jobs approved for the current batch', () => {

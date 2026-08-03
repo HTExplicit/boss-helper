@@ -6,6 +6,7 @@ import type { ChoiceRule } from '@/domain/settings'
 const props = defineProps<{
   label: string
   options?: string[]
+  error?: string
 }>()
 
 const model = defineModel<ChoiceRule>({ required: true })
@@ -28,12 +29,12 @@ function createValue(value: string): void {
 </script>
 
 <template>
-  <div class="border-b border-default pb-3 flex flex-col gap-2">
-    <div class="flex items-center justify-between gap-3">
-      <span class="text-sm font-medium">{{ label }}</span>
+  <div class="bh-control" :data-invalid="Boolean(error)">
+    <div class="bh-cluster justify-between">
+      <span class="bh-control__label">{{ label }}</span>
       <USwitch v-model="model.enabled" :aria-label="`启用${label}`" />
     </div>
-    <div v-if="model.enabled" class="grid grid-cols-1 sm:grid-cols-[9rem_1fr] gap-2">
+    <div v-if="model.enabled" class="bh-rule-grid">
       <USelectMenu
         v-model="model.mode"
         :items="modeItems"
@@ -49,8 +50,10 @@ function createValue(value: string): void {
         create-item="always"
         :placeholder="`${label}选项`"
         :aria-label="`${label}选项`"
+        :aria-invalid="Boolean(error)"
         @create="createValue"
       />
     </div>
+    <p v-if="error" class="bh-control__error" role="alert">{{ error }}</p>
   </div>
 </template>

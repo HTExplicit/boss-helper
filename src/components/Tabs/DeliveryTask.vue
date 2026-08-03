@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 
-import JobCards from '@/components/JobCards.vue'
-import { useHelper } from '@/composables/useHelper'
-import { useSettings } from '@/composables/useSettings'
 import type { DeliveryPhase } from '@/domain/delivery'
+import { useTaskWorkspaceController } from '@/features/task/useTaskWorkspace'
 
-type ResultView = 'all' | 'pass' | 'review' | 'exclude'
+import ScreeningResults from './ScreeningResults.vue'
 
-const helper = useHelper()
-const runtime = helper.deliveryRuntime
-const settings = useSettings().settings
-const confirmationOpen = runtime.confirmationOpen
+const emit = defineEmits<{
+  startNew: []
+  openActivity: []
+  editConfiguration: []
+}>()
+
+const controller = useTaskWorkspaceController()
+const helper = controller.helper
+const runtime = controller.runtime
 const actionError = ref<string | null>(null)
 
 const phaseLabels: Record<DeliveryPhase, string> = {
@@ -19,64 +22,42 @@ const phaseLabels: Record<DeliveryPhase, string> = {
   screening: '筛选中',
   ready: '可投递',
   confirming: '等待确认',
-  countdown: '倒计时',
-  delivering: '投递中',
+  countdown: '启动倒计时',
+  delivering: '正在投递',
   paused: '已暂停',
   reviewing: '等待人工复核',
-  completed: '已完成',
+  completed: '任务已完成',
   error: '任务错误',
 }
-
-function defaultResultView(): ResultView {
-  if (!runtime.screening.value) return 'all'
-  return settings.filter.showExcluded ? 'all' : 'pass'
+const phaseStates: Record<DeliveryPhase, 'pass' | 'review' | 'exclude' | 'info' | undefined> = {
+  idle: undefined,
+  screening: 'info',
+  ready: 'pass',
+  confirming: 'review',
+  countdown: 'review',
+  delivering: 'info',
+  paused: 'review',
+  reviewing: 'review',
+  completed: 'pass',
+  error: 'exclude',
 }
-
-const activeResult = ref<ResultView>(defaultResultView())
-watch(
-  () => runtime.screening.value?.createdAt,
-  () => {
-    activeResult.value = defaultResultView()
-  },
-)
-
-const resultViews = computed(() => [
-  { value: 'all' as const, label: '全部', count: helper.jobList.value.length },
-  { value: 'pass' as const, label: '合格', count: runtime.counts.value.passed },
-  { value: 'review' as const, label: '待复核', count: runtime.counts.value.review },
-  { value: 'exclude' as const, label: '排除', count: runtime.counts.value.excluded },
-])
-const visibleJobs = computed(() => runtime.jobsForResult(activeResult.value))
-const primaryReasons = computed(() =>
-  [...(runtime.screening.value?.primaryReasons ?? [])].sort(
-    (left, right) =>
-      right.count - left.count || left.ruleName.localeCompare(right.ruleName, 'zh-CN'),
-  ),
-)
-const currentPosition = computed(() => {
-  const snapshot = runtime.sessionSnapshot.value
-  if (!snapshot || snapshot.jobKeys.length === 0) return null
-  return `${Math.min(snapshot.currentIndex + 1, snapshot.jobKeys.length)}/${snapshot.jobKeys.length}`
+const snapshot = computed(() => runtime.sessionSnapshot.value)
+const currentJob = computed(() => {
+  const key = snapshot.value?.currentJobKey
+  return key ? (helper.jobList.value.find((job) => job.key === key) ?? null) : null
 })
-const statusMessage = computed(
-  () => runtime.error.value ?? runtime.sessionSnapshot.value?.pauseReason ?? null,
-)
-const deliveryDisabledReason = computed(() => {
-  const snapshot = runtime.screening.value
-  if (!snapshot) return '请先运行筛选'
-  if (runtime.screeningStale.value) return '请重新筛选'
-  if (snapshot.configurationErrors.length > 0) return '修正筛选配置'
-  if (runtime.remainingDeliveryAllowance.value <= 0) return '投递配额已用完'
-  if (runtime.phase.value === 'completed') return '任务已完成'
-  if (runtime.counts.value.passed <= 0) return '无合格岗位'
-  return '当前不可投递'
+const queueRemaining = computed(() => {
+  if (!snapshot.value) return runtime.counts.value.selected
+  return Math.max(0, snapshot.value.jobKeys.length - snapshot.value.processedCount)
 })
+const recentLogs = computed(() => [...helper.logs.value].slice(-5).reverse())
+const statusMessage = computed(() => runtime.error.value ?? snapshot.value?.pauseReason ?? null)
 const reviewContinueDisabled = computed(
   () => runtime.counts.value.review > 0 || runtime.screeningStale.value,
 )
 const reviewContinueLabel = computed(() => {
-  if (runtime.screeningStale.value) return '请重新筛选'
-  if (runtime.counts.value.review > 0) return `待处理 ${runtime.counts.value.review} 项`
+  if (runtime.screeningStale.value) return '结果已失效'
+  if (runtime.counts.value.review > 0) return `还有 ${runtime.counts.value.review} 个待复核`
   return '继续投递'
 })
 
@@ -91,180 +72,202 @@ async function run(action: () => Promise<void> | void): Promise<void> {
 </script>
 
 <template>
-  <section class="flex flex-col gap-4 py-2" aria-label="筛选结果与投递任务">
-    <div
-      v-if="runtime.screeningStale.value"
-      class="border-l-2 border-warning pl-3 text-sm text-warning"
-    >
-      筛选结果待更新，投递和人工复核已禁用
-    </div>
-    <div
-      v-if="runtime.screening.value?.configurationErrors.length"
-      class="border-l-2 border-error pl-3 text-sm text-error"
-    >
-      <div v-for="error in runtime.screening.value.configurationErrors" :key="error.ruleId">
-        {{ error.reason }}
-      </div>
-    </div>
-
-    <div class="flex flex-wrap items-center gap-3 border-y border-default py-3">
-      <strong class="text-sm">筛选结果</strong>
-      <UButtonGroup aria-label="结果视图" size="sm">
-        <UButton
-          v-for="item in resultViews"
-          :key="item.value"
-          :data-testid="`result-view-${item.value}`"
-          :color="activeResult === item.value ? 'primary' : 'neutral'"
-          :variant="activeResult === item.value ? 'solid' : 'outline'"
-          @click="activeResult = item.value"
-        >
-          {{ item.label }} {{ item.count }}
-        </UButton>
-      </UButtonGroup>
-      <span class="ml-auto text-xs text-muted">当前显示 {{ visibleJobs.length }}</span>
-    </div>
-
-    <div v-if="primaryReasons.length" class="border-b border-default pb-3 flex flex-col gap-2">
-      <strong class="text-sm">原因排行</strong>
-      <div class="flex flex-wrap gap-2">
-        <UBadge
-          v-for="reason in primaryReasons"
-          :key="`${reason.result}:${reason.ruleId}`"
-          :color="reason.result === 'review' ? 'warning' : 'error'"
-          variant="subtle"
-        >
-          {{ reason.ruleName }} {{ reason.count }}
-        </UBadge>
-      </div>
-    </div>
-
-    <JobCards v-if="visibleJobs.length" :jobs="visibleJobs" />
-    <p v-else class="py-8 text-center text-sm text-muted">当前视图没有岗位</p>
-
-    <section class="border-y border-default py-3 flex flex-col gap-3" aria-label="投递任务控制">
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-        <UBadge color="neutral" variant="subtle">{{ phaseLabels[runtime.phase.value] }}</UBadge>
-        <span v-if="currentPosition">当前 {{ currentPosition }}</span>
-        <span>成功 {{ runtime.counts.value.succeeded }}</span>
-        <span>失败 {{ runtime.counts.value.failed }}</span>
-        <span>剩余配额 {{ runtime.remainingDeliveryAllowance.value }}</span>
-        <span v-if="runtime.sessionSnapshot.value?.countdownRemaining">
-          {{ runtime.sessionSnapshot.value.countdownRemaining }} 秒
-        </span>
-      </div>
-
-      <UProgress
-        v-if="runtime.sessionSnapshot.value"
-        :value="runtime.sessionSnapshot.value.progress"
-        size="xs"
-      />
-      <p v-if="statusMessage" class="text-sm break-words text-warning">{{ statusMessage }}</p>
-      <p v-if="actionError" class="text-sm text-error break-words">{{ actionError }}</p>
-
-      <div class="flex flex-wrap items-center gap-2">
-        <UButton
-          v-if="['idle', 'ready', 'completed', 'error'].includes(runtime.phase.value)"
-          data-testid="request-delivery"
-          icon="i-lucide-send"
-          :color="runtime.canStartDelivery.value ? 'success' : 'neutral'"
-          :disabled="!runtime.canStartDelivery.value"
-          @click="run(() => runtime.requestDelivery())"
-        >
-          {{ runtime.canStartDelivery.value ? '开始投递' : deliveryDisabledReason }}
-        </UButton>
-        <UButton
-          v-else-if="runtime.phase.value === 'screening'"
-          icon="i-lucide-loader-circle"
-          color="neutral"
-          disabled
-          loading
-        >
-          筛选中
-        </UButton>
-        <UButton
-          v-else-if="runtime.phase.value === 'confirming'"
-          icon="i-lucide-circle-help"
-          color="neutral"
-          disabled
-        >
-          等待确认
-        </UButton>
-        <UButton
-          v-else-if="runtime.phase.value === 'countdown'"
-          icon="i-lucide-x"
-          color="warning"
-          @click="run(() => runtime.cancelCountdown())"
-        >
-          取消倒计时
-        </UButton>
-        <UButton
-          v-else-if="runtime.phase.value === 'delivering'"
-          icon="i-lucide-pause"
-          color="warning"
-          @click="run(() => runtime.pause())"
-        >
-          暂停
-        </UButton>
-        <UButton
-          v-else-if="runtime.phase.value === 'paused'"
-          icon="i-lucide-play"
-          color="primary"
-          @click="run(() => runtime.resume())"
-        >
-          继续
-        </UButton>
-        <UButton
-          v-else-if="runtime.phase.value === 'reviewing'"
-          data-testid="continue-review"
-          icon="i-lucide-list-checks"
-          color="primary"
-          :disabled="reviewContinueDisabled"
-          @click="run(() => runtime.continueAfterReview())"
-        >
-          {{ reviewContinueLabel }}
-        </UButton>
-        <UButton
-          v-if="['paused', 'countdown', 'delivering', 'reviewing'].includes(runtime.phase.value)"
-          icon="i-lucide-square"
-          color="error"
-          variant="subtle"
-          @click="run(() => runtime.terminate())"
-        >
-          终止
-        </UButton>
-      </div>
-    </section>
-
-    <UModal v-model:open="confirmationOpen" title="确认投递">
-      <template #body>
-        <div class="grid grid-cols-2 gap-3 text-sm">
-          <span>合格 {{ runtime.counts.value.passed }}</span>
-          <span>待复核 {{ runtime.counts.value.review }}</span>
-          <span>排除 {{ runtime.counts.value.excluded }}</span>
-          <span>配置错误 {{ runtime.counts.value.screeningErrors }}</span>
-          <span>剩余配额 {{ runtime.remainingDeliveryAllowance.value }}</span>
+  <section class="bh-delivery-monitor" data-task-view="delivery">
+    <template v-if="runtime.phase.value === 'completed'">
+      <div class="bh-completion-hero">
+        <div class="bh-completion-hero__icon">
+          <UIcon name="i-lucide-check" aria-hidden="true" />
         </div>
-      </template>
-      <template #footer>
-        <div class="flex justify-end gap-2 w-full">
+        <span class="bh-eyebrow">任务完成</span>
+        <h2>本次投递已结束</h2>
+        <p>只有明确成功的岗位才已写入公司与 HR 去重记录。</p>
+      </div>
+      <div class="bh-metric-grid bh-metric-grid--three">
+        <div class="bh-metric">
+          <span>投递成功</span><strong>{{ runtime.counts.value.succeeded }}</strong>
+        </div>
+        <div class="bh-metric">
+          <span>未成功</span><strong>{{ runtime.counts.value.failed }}</strong>
+        </div>
+        <div class="bh-metric">
+          <span>今日剩余</span><strong>{{ runtime.remainingDeliveryAllowance.value }}</strong>
+        </div>
+      </div>
+      <div class="bh-completion-actions">
+        <UButton color="primary" icon="i-lucide-rotate-ccw" @click="emit('startNew')"
+          >开始新任务</UButton
+        >
+        <UButton
+          color="neutral"
+          variant="subtle"
+          icon="i-lucide-activity"
+          @click="emit('openActivity')"
+          >查看运行记录</UButton
+        >
+      </div>
+    </template>
+
+    <template v-else-if="runtime.phase.value === 'reviewing'">
+      <div class="bh-section-heading">
+        <div>
+          <span class="bh-eyebrow">需要人工决定</span>
+          <h2>明确合格岗位已处理，请完成待复核项</h2>
+          <p>字段缺失、无法解析或单岗位外部检查失败不会自动放行。</p>
+        </div>
+        <span class="bh-status" data-state="review">待复核 {{ runtime.counts.value.review }}</span>
+      </div>
+      <ScreeningResults />
+      <footer class="bh-primary-action-bar">
+        <div>
+          <strong>处理完全部复核项后可继续</strong><span>人工放行的岗位仍可取消勾选。</span>
+        </div>
+        <div class="bh-cluster">
           <UButton
-            icon="i-lucide-x"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-square"
+            @click="run(() => runtime.terminate())"
+            >终止任务</UButton
+          >
+          <UButton
+            data-testid="continue-review"
+            color="primary"
+            icon="i-lucide-play"
+            :disabled="reviewContinueDisabled"
+            @click="run(() => runtime.continueAfterReview())"
+            >{{ reviewContinueLabel }}</UButton
+          >
+        </div>
+      </footer>
+    </template>
+
+    <template v-else>
+      <header class="bh-section-heading">
+        <div>
+          <span class="bh-eyebrow">自动投递</span>
+          <h2>{{ phaseLabels[runtime.phase.value] }}</h2>
+          <p>后续分页会沿用已确认的条件；异常或待复核时会自动暂停。</p>
+        </div>
+        <span class="bh-status" :data-state="phaseStates[runtime.phase.value]">{{
+          phaseLabels[runtime.phase.value]
+        }}</span>
+      </header>
+
+      <div class="bh-delivery-overview">
+        <div class="bh-delivery-progress-card">
+          <div class="bh-progress-block__label">
+            <span>本页队列进度</span><strong>{{ snapshot?.progress || 0 }}%</strong>
+          </div>
+          <UProgress :model-value="snapshot?.progress || 0" />
+          <div v-if="currentJob" class="bh-current-job">
+            <span>当前岗位</span>
+            <strong>{{ currentJob.jobName }}</strong>
+            <small>{{ currentJob.brand.name }} · {{ currentJob.salary }}</small>
+          </div>
+          <div v-else-if="runtime.phase.value === 'countdown'" class="bh-countdown">
+            <strong>{{ snapshot?.countdownRemaining || 0 }}</strong
+            ><span>秒后开始</span>
+          </div>
+          <p v-if="statusMessage" class="bh-notice" data-state="review" role="status">
+            {{ statusMessage }}
+          </p>
+          <p v-if="actionError" class="bh-notice" data-state="exclude" role="alert">
+            {{ actionError }}
+          </p>
+        </div>
+
+        <div class="bh-metric-grid bh-metric-grid--two">
+          <div class="bh-metric">
+            <span>待处理</span><strong>{{ queueRemaining }}</strong>
+          </div>
+          <div class="bh-metric">
+            <span>成功</span><strong>{{ runtime.counts.value.succeeded }}</strong>
+          </div>
+          <div class="bh-metric">
+            <span>失败</span><strong>{{ runtime.counts.value.failed }}</strong>
+          </div>
+          <div class="bh-metric">
+            <span>剩余配额</span><strong>{{ runtime.remainingDeliveryAllowance.value }}</strong>
+          </div>
+        </div>
+      </div>
+
+      <section class="bh-recent-events">
+        <div class="bh-panel-heading">
+          <div>
+            <h3>最近事件</h3>
+            <p>完整信息可在运行记录中查看。</p>
+          </div>
+          <UButton color="neutral" variant="ghost" @click="emit('openActivity')">全部记录</UButton>
+        </div>
+        <ul v-if="recentLogs.length" class="bh-event-list">
+          <li v-for="(log, index) in recentLogs" :key="`${log.title}:${index}`">
+            <span
+              class="bh-status"
+              :data-state="
+                log.state === 'success' ? 'pass' : log.state === 'info' ? 'info' : 'exclude'
+              "
+              >{{ log.state_name }}</span
+            >
+            <div>
+              <strong>{{ log.title }}</strong
+              ><small>{{ log.message || '已记录' }}</small>
+            </div>
+          </li>
+        </ul>
+        <div v-else class="bh-empty bh-empty--compact"><strong>还没有运行事件</strong></div>
+      </section>
+
+      <footer class="bh-primary-action-bar">
+        <div>
+          <strong>{{
+            runtime.phase.value === 'paused' ? '任务已安全暂停' : '请保持当前 BOSS 页面可用'
+          }}</strong
+          ><span>{{
+            runtime.phase.value === 'paused'
+              ? '可以继续，或修改条件开始新筛选。'
+              : '正在进行的请求落定后才会响应暂停或终止。'
+          }}</span>
+        </div>
+        <div class="bh-cluster">
+          <UButton
+            v-if="runtime.phase.value === 'countdown'"
             color="neutral"
             variant="subtle"
-            @click="run(() => runtime.cancelConfirmation())"
+            icon="i-lucide-x"
+            @click="run(() => runtime.cancelCountdown())"
+            >取消倒计时</UButton
           >
-            取消
-          </UButton>
           <UButton
-            data-testid="confirm-delivery"
-            icon="i-lucide-check"
-            color="success"
-            @click="run(() => runtime.confirmDelivery())"
+            v-else-if="runtime.phase.value === 'delivering'"
+            data-testid="pause-task"
+            color="primary"
+            icon="i-lucide-pause"
+            @click="run(() => runtime.pause())"
+            >暂停任务</UButton
           >
-            确认投递
-          </UButton>
+          <template v-else-if="runtime.phase.value === 'paused'">
+            <UButton
+              color="neutral"
+              variant="subtle"
+              icon="i-lucide-pencil-line"
+              @click="emit('editConfiguration')"
+              >修改条件</UButton
+            >
+            <UButton color="primary" icon="i-lucide-play" @click="run(() => runtime.resume())"
+              >继续投递</UButton
+            >
+          </template>
+          <UButton
+            v-if="['paused', 'countdown', 'delivering'].includes(runtime.phase.value)"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-square"
+            @click="run(() => runtime.terminate())"
+            >终止</UButton
+          >
         </div>
-      </template>
-    </UModal>
+      </footer>
+    </template>
   </section>
 </template>

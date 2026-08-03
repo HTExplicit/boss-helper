@@ -22,7 +22,7 @@
 | `src/domain/filtering.ts`               | 硬条件判断、四态结果、指纹和人工复核决定           |
 | `src/domain/delivery.ts`                | 投递状态机、失败暂停、配额和去重写入               |
 | `src/domain/settings.ts`                | V2 设置结构、迁移、校验、导出脱敏和分类清理        |
-| `src/components/Tabs/Workbench.vue`     | 三步工作台入口                                     |
+| `src/components/Tabs/Workbench.vue`     | 同屏岗位规则与筛选结果入口                         |
 | `src/services/advancedScreening.ts`     | 岗位详情后的地图、AI 筛选与 AI 招呼语              |
 | `wxt.config.ts`                         | 浏览器清单、权限和构建目标                         |
 | `tests/`                                | 领域、运行时、请求和界面回归测试                   |
@@ -31,7 +31,7 @@
 
 - 所有启用筛选规则都是硬条件，不自动放宽，也不使用偏好评分替代。
 - `pass` 表示明确合格；`exclude` 表示明确不满足；`review` 表示无法可靠判断；`error` 表示全局配置错误。
-- 待复核岗位不会自动投递。人工决定保存在当前 V3 筛选快照中，只对相同账号、配置指纹和岗位指纹有效。
+- 待复核岗位不会自动投递。人工决定保存在当前 V4 筛选快照中，只对相同账号、配置指纹和岗位指纹有效。
 - 设置自动保存；设置或岗位变化后旧筛选结果标记为失效，必须重新筛选才能投递。
 - 投递先处理明确合格岗位，再在未处理复核项处进入 `reviewing`；处理完成后才可继续人工放行项和后续分页。
 - 只有明确投递成功后才写入公司/HR 去重记录。配额、限流、未知结果或连续普通失败会暂停任务。
@@ -40,12 +40,12 @@
 ## 核心存储
 
 - 设置：`local:boss-helper:settings:v2`
-- 筛选快照：`local:boss-helper:screening:v3:<accountId>`
-- 投递会话：`local:boss-helper:delivery-session:v3:<accountId>`
+- 筛选快照：`local:boss-helper:screening:v4:<accountId>`
+- 投递会话：`local:boss-helper:delivery-session:v4:<accountId>`
 - 公司去重：`local:boss-helper:dedupe:company:v2`
 - HR 去重：`local:boss-helper:dedupe:hr:v2`
 
-旧筛选/任务 V2 缓存会在恢复时清理；不要把设置 V2 与任务缓存 V2 混为一谈。
+旧筛选/任务 V2/V3 缓存会在恢复时清理；不要把设置 V2 与任务缓存版本混为一谈。
 
 ## 常用命令
 

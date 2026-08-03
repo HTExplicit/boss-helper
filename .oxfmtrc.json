@@ -5,5 +5,11 @@
   "sortImports": {
     "partitionByComment": true
   },
-  "ignorePatterns": ["*.min.js", ".claude/skills/nuxt-ui/**"]
+  "ignorePatterns": [
+    "*.min.js",
+    "components.d.ts",
+    ".claude/skills/nuxt-ui/**",
+    ".omo/**",
+    "artifacts/**"
+  ]
 }

@@ -8,6 +8,7 @@ import {
   RateLimitError,
   UnknownDeliveryResultError,
 } from '@/composables/useApplying/deliverError'
+import { ScreeningSourceBlockedError } from '@/domain/filtering'
 import { calculateFileMD5 } from '@/utils/file'
 import { logger } from '@/utils/logger'
 
@@ -18,11 +19,37 @@ const toast = useToast()
 export const sameCompanyKey = 'local:sameCompany'
 export const sameHrKey = 'local:sameHr'
 
-export async function getJobDetail(params: { securityId: string; lid: string }): Promise<{
-  code: number
-  message: string
-  zpData: BossZpDetailData
-}> {
+const JOB_DETAIL_TIMEOUT_MS = 10_000
+
+function jobDetailRequestSignal(external?: AbortSignal): {
+  signal: AbortSignal
+  cleanup: () => void
+} {
+  const controller = new AbortController()
+  const onAbort = (): void => controller.abort(external?.reason)
+  if (external?.aborted) onAbort()
+  else external?.addEventListener('abort', onAbort, { once: true })
+  const timeout = setTimeout(
+    () => controller.abort(new DOMException('岗位详情请求超时', 'TimeoutError')),
+    JOB_DETAIL_TIMEOUT_MS,
+  )
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timeout)
+      external?.removeEventListener('abort', onAbort)
+    },
+  }
+}
+
+function looksLikeRiskControl(message: string): boolean {
+  return /频繁|验证|风控|访问.{0,4}异常|行为.{0,4}异常|安全校验|稍后再试/i.test(message)
+}
+
+export async function getJobDetail(
+  params: { securityId: string; lid: string },
+  externalSignal?: AbortSignal,
+): Promise<BossZpDetailData> {
   const token = window?.Cookie.get('bst')
   if (!token) {
     toast.add({
@@ -36,10 +63,37 @@ export async function getJobDetail(params: { securityId: string; lid: string }):
   url.searchParams.set('lid', params.lid)
   url.searchParams.set('_', String(Date.now()))
 
-  return fetch(url.toString(), {
-    headers: { Zp_token: token },
-    signal: AbortSignal.timeout(5000),
-  }).then((r) => r.json())
+  const request = jobDetailRequestSignal(externalSignal)
+  try {
+    const response = await fetch(url.toString(), {
+      headers: { Zp_token: token },
+      signal: request.signal,
+    })
+    if (response.status === 403 || response.status === 429) {
+      throw new ScreeningSourceBlockedError(
+        `BOSS 暂时限制了岗位详情读取（HTTP ${response.status}），已停止剩余筛选，请稍后再试`,
+      )
+    }
+    if (!response.ok) throw new Error(`岗位详情请求失败（HTTP ${response.status}）`)
+
+    const result = (await response.json()) as {
+      code: number
+      message?: string
+      zpData?: BossZpDetailData
+    }
+    const message = String(result.message ?? '')
+    if (result.code !== 0 || !result.zpData) {
+      if (looksLikeRiskControl(message)) {
+        throw new ScreeningSourceBlockedError(
+          `BOSS 暂时限制了岗位详情读取：${message || `状态 ${result.code}`}。已停止剩余筛选，请稍后再试`,
+        )
+      }
+      throw new Error(`岗位详情返回错误：${message || `状态 ${result.code}`}`)
+    }
+    return result.zpData
+  } finally {
+    request.cleanup()
+  }
 }
 
 export async function sendPublishReq(data: { securityId: string; encryptJobId: string }) {

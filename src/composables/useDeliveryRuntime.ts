@@ -11,12 +11,18 @@ import {
 } from '@/domain/delivery'
 import {
   clearReviewResolution,
+  enabledFilterRuleIds,
   effectiveFilterResult,
   effectiveScreeningStatistics,
+  isDeliverySelected,
   isScreeningSnapshotCurrent,
   resolveReview as resolveReviewDecision,
   screenAdvancedJobs,
   screenBasicJobs,
+  ScreeningCancelledError,
+  ScreeningSourceBlockedError,
+  selectedDeliveryJobKeys,
+  setDeliverySelected,
   unresolvedReviewJobKeys,
   type AdvancedScreeningOptions,
   type FilterDecision,
@@ -24,11 +30,13 @@ import {
   type ReviewResolution,
   type ScreeningJob,
   type ScreeningJobDetails,
+  type ScreeningProgress,
   type ScreeningSnapshot,
 } from '@/domain/filtering'
 import type { SettingsStorage } from '@/domain/settings'
 
 type SettingsStore = ReturnType<typeof useSettings>
+export type SourceState = 'unsupported' | 'loading' | 'ready' | 'empty' | 'error'
 
 export interface DeliveryRuntimeAdapter {
   accountId(): string
@@ -36,6 +44,7 @@ export interface DeliveryRuntimeAdapter {
   jobs: Ref<JobData[]>
   storage: SettingsStorage
   settingsStore: SettingsStore
+  sourceState?: Ref<SourceState>
   loadDetails(job: JobData): Promise<ScreeningJobDetails>
   loadNextPage?(waitSeconds: number): Promise<boolean>
   postDelivery(job: JobData): Promise<{ code?: number }>
@@ -93,6 +102,7 @@ export class DeliveryRuntime {
   readonly confirmationOpen = ref(false)
   readonly error = ref<string | null>(null)
   readonly running = ref(false)
+  readonly screeningProgress = ref<ScreeningProgress | null>(null)
 
   private session: DeliverySession | null = null
   private countdownTimer: ReturnType<typeof setInterval> | null = null
@@ -106,6 +116,7 @@ export class DeliveryRuntime {
   private clearRequested = false
   private persistenceGeneration = 0
   private screeningOperationGeneration = 0
+  private screeningCancellationRequested = false
   private screeningPersistence: Promise<void> = Promise.resolve()
   private sessionPersistence: Promise<void> = Promise.resolve()
 
@@ -131,6 +142,7 @@ export class DeliveryRuntime {
       excluded: statistics.exclude,
       review: statistics.review,
       screeningErrors: statistics.error,
+      selected: this.screening.value ? selectedDeliveryJobKeys(this.screening.value).length : 0,
       succeeded: this.sessionSnapshot.value?.successCount ?? 0,
       failed: this.sessionSnapshot.value?.failureCount ?? 0,
     }
@@ -144,6 +156,20 @@ export class DeliveryRuntime {
       ),
     ),
   )
+
+  readonly selectedJobKeys = computed(() =>
+    this.screening.value ? selectedDeliveryJobKeys(this.screening.value) : [],
+  )
+
+  readonly canEditSelection = computed(() => {
+    const snapshot = this.screening.value
+    return (
+      snapshot?.stage === 'advanced' &&
+      snapshot.configurationErrors.length === 0 &&
+      !this.screeningStale.value &&
+      ['ready', 'reviewing'].includes(this.phase.value)
+    )
+  })
 
   readonly visibleJobs = computed(() => {
     const snapshot = this.screening.value
@@ -162,6 +188,8 @@ export class DeliveryRuntime {
   readonly canStartScreening = computed(
     () =>
       this.adapter.settingsStore.canScreen.value &&
+      (this.adapter.sourceState?.value ?? 'ready') === 'ready' &&
+      this.adapter.jobs.value.length > 0 &&
       !['screening', 'confirming', 'countdown', 'delivering'].includes(this.phase.value),
   )
 
@@ -172,8 +200,9 @@ export class DeliveryRuntime {
       snapshot != null &&
       snapshot.stage === 'advanced' &&
       statistics != null &&
-      statistics.pass > 0 &&
+      this.selectedJobKeys.value.length > 0 &&
       snapshot.configurationErrors.length === 0 &&
+      (this.adapter.settingsStore.deliveryValidationErrors?.value.length ?? 0) === 0 &&
       this.remainingDeliveryAllowance.value > 0 &&
       !this.screeningStale.value &&
       this.phase.value === 'ready'
@@ -203,7 +232,8 @@ export class DeliveryRuntime {
 
   jobsForResult(result: FilterResult | 'all'): JobData[] {
     const snapshot = this.screening.value
-    if (!snapshot || result === 'all') return this.adapter.jobs.value
+    if (result === 'all') return this.adapter.jobs.value
+    if (!snapshot) return []
     return this.adapter.jobs.value.filter(
       (job) => effectiveFilterResult(snapshot, job.key) === result,
     )
@@ -226,7 +256,40 @@ export class DeliveryRuntime {
 
   decisionFor(jobKey: string): FilterDecision | null {
     const decisions = this.screening.value?.decisions[jobKey] ?? []
-    return [...decisions].reverse().find((item) => item.result !== 'pass') ?? null
+    const active = new Set(enabledFilterRuleIds(this.adapter.settingsStore.settings))
+    return (
+      [...decisions].reverse().find((item) => item.result !== 'pass') ??
+      decisions.find((item) => active.has(item.ruleId)) ??
+      null
+    )
+  }
+
+  decisionsFor(jobKey: string): FilterDecision[] {
+    return this.screening.value?.decisions[jobKey] ?? []
+  }
+
+  isJobSelected(jobKey: string): boolean {
+    return this.screening.value ? isDeliverySelected(this.screening.value, jobKey) : false
+  }
+
+  async setJobSelected(jobKey: string, selected: boolean): Promise<void> {
+    const snapshot = this.screening.value
+    if (!snapshot) throw new Error('当前没有可编辑的筛选结果')
+    if (!this.canEditSelection.value) throw new Error('当前任务阶段不能修改投递队列')
+    setDeliverySelected(snapshot, jobKey, selected)
+    await this.persistScreening()
+  }
+
+  async setJobsSelected(jobKeys: string[], selected: boolean): Promise<void> {
+    const snapshot = this.screening.value
+    if (!snapshot) throw new Error('当前没有可编辑的筛选结果')
+    if (!this.canEditSelection.value) throw new Error('当前任务阶段不能修改投递队列')
+    for (const jobKey of jobKeys) {
+      if (effectiveFilterResult(snapshot, jobKey) === 'pass') {
+        setDeliverySelected(snapshot, jobKey, selected)
+      }
+    }
+    await this.persistScreening()
   }
 
   async handleJobsChanged(): Promise<void> {
@@ -235,7 +298,10 @@ export class DeliveryRuntime {
       this.restored = true
       await this.restore()
     }
-    await this.refreshBasic()
+    this.screeningOperationGeneration += 1
+    if (this.phase.value === 'delivering' || this.phase.value === 'countdown') {
+      this.pauseForInvalidation()
+    }
   }
 
   async refreshBasic(): Promise<ScreeningSnapshot> {
@@ -251,30 +317,39 @@ export class DeliveryRuntime {
       deliveredBossIds: new Set(hrs?.[accountId] ?? []),
     })
 
-    if (
-      !this.screening.value ||
-      !isScreeningSnapshotCurrent(
-        this.screening.value,
-        accountId,
-        this.adapter.settingsStore.settings,
-        jobs,
-      )
-    ) {
-      this.screening.value = basic
-      if (!['delivering', 'paused', 'countdown', 'confirming'].includes(this.phase.value)) {
-        this.phase.value = 'idle'
-      }
-      await this.persistScreening()
-    }
     return basic
   }
 
   async preScreen(): Promise<void> {
+    if (['screening', 'confirming', 'countdown', 'delivering'].includes(this.phase.value)) {
+      throw new Error('当前任务阶段不能重新筛选')
+    }
+    await this.adapter.settingsStore.init()
+    await this.adapter.settingsStore.flush?.()
+    if (this.adapter.settingsStore.saveState?.status === 'error') {
+      throw new Error(`配置保存失败：${this.adapter.settingsStore.saveState.error ?? '请重试'}`)
+    }
+    const validationIssue = (this.adapter.settingsStore.screeningValidationErrors?.value[0] ??
+      this.adapter.settingsStore.filterValidationErrors?.value[0]) as
+      | { message?: string; reason?: string }
+      | undefined
+    if (validationIssue) {
+      this.phase.value = 'error'
+      this.error.value = validationIssue.message ?? validationIssue.reason ?? '筛选配置无效'
+      return
+    }
+    if ((this.adapter.sourceState?.value ?? 'ready') !== 'ready') {
+      throw new Error('当前岗位来源尚未就绪')
+    }
+    if (this.adapter.jobs.value.length === 0) {
+      throw new Error('当前页面没有可筛选的岗位')
+    }
     if (!this.canStartScreening.value) {
-      throw new Error('配置尚未保存或存在错误，暂时不能预筛选')
+      throw new Error('当前任务阶段不能开始筛选')
     }
     this.phase.value = 'screening'
     this.error.value = null
+    this.screeningCancellationRequested = false
     const operationGeneration = this.screeningOperationGeneration
     try {
       const advanced = await this.screenCurrentPage(operationGeneration)
@@ -282,19 +357,60 @@ export class DeliveryRuntime {
       this.error.value =
         advanced.configurationErrors.length > 0 ? '预筛选存在错误，请检查筛选配置' : null
     } catch (caught) {
+      if (
+        caught instanceof ScreeningCancelledError ||
+        (caught instanceof ScreeningInvalidatedError && this.screeningCancellationRequested)
+      ) {
+        this.phase.value =
+          this.screening.value?.stage === 'advanced' && !this.screeningStale.value
+            ? 'ready'
+            : 'idle'
+        this.error.value = null
+        return
+      }
       if (caught instanceof ScreeningInvalidatedError) {
         if (this.isCacheCleared()) return
         this.phase.value = 'error'
         this.error.value = caught.message
         return
       }
+      if (caught instanceof ScreeningSourceBlockedError) {
+        this.phase.value = 'error'
+        this.error.value = caught.message
+        return
+      }
       throw caught
+    } finally {
+      this.screeningProgress.value = null
+      this.screeningCancellationRequested = false
+    }
+  }
+
+  cancelScreening(): void {
+    if (this.phase.value !== 'screening') return
+    this.screeningCancellationRequested = true
+    this.continuationCancelled = true
+    this.screeningOperationGeneration += 1
+    if (this.screeningProgress.value) {
+      this.screeningProgress.value = { ...this.screeningProgress.value, cancelling: true }
     }
   }
 
   private async screenCurrentPage(operationGeneration: number): Promise<ScreeningSnapshot> {
+    this.screeningProgress.value = {
+      stage: 'basic',
+      total: this.adapter.jobs.value.length,
+      completed: 0,
+      cancelling: false,
+    }
     const basic = await this.refreshBasic()
     const jobs = this.jobs()
+    this.screeningProgress.value = {
+      stage: 'basic',
+      total: jobs.length,
+      completed: jobs.length,
+      cancelling: false,
+    }
     const byKey = new Map(this.adapter.jobs.value.map((job) => [job.key, job]))
     const advanced = await screenAdvancedJobs(basic, this.adapter.settingsStore.settings, jobs, {
       loadDetails: async (job) => {
@@ -304,6 +420,12 @@ export class DeliveryRuntime {
       },
       evaluateMap: this.adapter.evaluateMap,
       evaluateAi: this.adapter.evaluateAi,
+      onProgress: (progress) => {
+        if (operationGeneration === this.screeningOperationGeneration) {
+          this.screeningProgress.value = progress
+        }
+      },
+      shouldCancel: () => this.screeningCancellationRequested || this.clearRequested,
     })
     if (
       operationGeneration !== this.screeningOperationGeneration ||
@@ -317,15 +439,26 @@ export class DeliveryRuntime {
     ) {
       throw new ScreeningInvalidatedError()
     }
+    const previousScreening = this.screening.value
     this.screening.value = advanced
-    await this.persistScreening()
+    await this.persistScreening(operationGeneration)
     if (operationGeneration !== this.screeningOperationGeneration || this.clearRequested) {
+      this.screening.value = previousScreening
+      if (!this.clearRequested) {
+        if (previousScreening) {
+          await this.adapter.storage.set(this.screeningKey(), clone(previousScreening))
+        } else {
+          await this.adapter.storage.remove(this.screeningKey())
+        }
+      }
       throw new ScreeningInvalidatedError()
     }
     return advanced
   }
 
   requestDelivery(): void {
+    const validationIssue = this.adapter.settingsStore.deliveryValidationErrors?.value[0]
+    if (validationIssue) throw new Error(validationIssue.message)
     if (!this.canStartDelivery.value || !this.screening.value) {
       throw new Error('当前没有可用且未失效的预筛选结果')
     }
@@ -439,8 +572,7 @@ export class DeliveryRuntime {
     await Promise.all([
       this.adapter.storage.remove(this.screeningKey()),
       this.adapter.storage.remove(this.sessionKey()),
-      this.adapter.storage.remove(this.legacyScreeningKey()),
-      this.adapter.storage.remove(this.legacySessionKey()),
+      ...this.legacyCacheKeys().map((key) => this.adapter.storage.remove(key)),
     ])
   }
 
@@ -573,6 +705,16 @@ export class DeliveryRuntime {
           await this.finishClearingCachedState()
           return 'finished'
         }
+        if (
+          caught instanceof ScreeningCancelledError ||
+          (caught instanceof ScreeningInvalidatedError && this.screeningCancellationRequested)
+        ) {
+          this.screeningCancellationRequested = false
+          this.screeningProgress.value = null
+          this.continuationCancelled = true
+          this.syncSession()
+          return 'finished'
+        }
         this.continuationCancelled = true
         this.phase.value = 'error'
         this.error.value =
@@ -580,6 +722,8 @@ export class DeliveryRuntime {
             ? caught.message
             : `下一页预筛选失败：${caught instanceof Error ? caught.message : String(caught)}`
         return 'error'
+      } finally {
+        this.screeningProgress.value = null
       }
       if (this.clearRequested) {
         await this.finishClearingCachedState()
@@ -747,30 +891,42 @@ export class DeliveryRuntime {
   }
 
   private screeningKey(): string {
-    return `local:boss-helper:screening:v3:${this.adapter.accountId()}`
+    return `local:boss-helper:screening:v4:${this.adapter.accountId()}`
   }
 
   private sessionKey(): string {
-    return `local:boss-helper:delivery-session:v3:${this.adapter.accountId()}`
+    return `local:boss-helper:delivery-session:v4:${this.adapter.accountId()}`
   }
 
-  private legacyScreeningKey(): string {
-    return `local:boss-helper:screening:v2:${this.adapter.accountId()}`
+  private legacyCacheKeys(): string[] {
+    const accountId = this.adapter.accountId()
+    return [
+      `local:boss-helper:screening:v2:${accountId}`,
+      `local:boss-helper:delivery-session:v2:${accountId}`,
+      `local:boss-helper:screening:v3:${accountId}`,
+      `local:boss-helper:delivery-session:v3:${accountId}`,
+    ]
   }
 
-  private legacySessionKey(): string {
-    return `local:boss-helper:delivery-session:v2:${this.adapter.accountId()}`
-  }
-
-  private async persistScreening(): Promise<void> {
+  private async persistScreening(operationGeneration?: number): Promise<void> {
     if (!this.screening.value || this.clearRequested) return
     const generation = this.persistenceGeneration
     const key = this.screeningKey()
     const snapshot = clone(this.screening.value)
     const write = this.screeningPersistence.then(async () => {
-      if (generation !== this.persistenceGeneration || this.clearRequested) return
+      if (
+        generation !== this.persistenceGeneration ||
+        this.clearRequested ||
+        (operationGeneration != null && operationGeneration !== this.screeningOperationGeneration)
+      ) {
+        return
+      }
       await this.adapter.storage.set(key, snapshot)
-      if (generation !== this.persistenceGeneration || this.clearRequested) {
+      if (
+        generation !== this.persistenceGeneration ||
+        this.clearRequested ||
+        (operationGeneration != null && operationGeneration !== this.screeningOperationGeneration)
+      ) {
         await this.adapter.storage.remove(key)
       }
     })
@@ -795,10 +951,7 @@ export class DeliveryRuntime {
   }
 
   private async restore(): Promise<void> {
-    await Promise.all([
-      this.adapter.storage.remove(this.legacyScreeningKey()),
-      this.adapter.storage.remove(this.legacySessionKey()),
-    ])
+    await Promise.all(this.legacyCacheKeys().map((key) => this.adapter.storage.remove(key)))
     const jobs = this.jobs()
     const storedScreening = await this.adapter.storage.get<ScreeningSnapshot>(this.screeningKey())
     if (
@@ -810,6 +963,7 @@ export class DeliveryRuntime {
         jobs,
       )
     ) {
+      storedScreening.deliverySelections ??= {}
       this.screening.value = storedScreening
       this.phase.value = storedScreening.stage === 'advanced' ? 'ready' : 'idle'
     }

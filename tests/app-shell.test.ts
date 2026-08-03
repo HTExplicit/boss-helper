@@ -1,145 +1,142 @@
 import { shallowMount } from '@vue/test-utils'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { defineComponent, nextTick, reactive, ref } from 'vue'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick, reactive, ref } from 'vue'
 
 const state = vi.hoisted(() => ({
-  appearanceConf: null as unknown,
-  conf: null as unknown,
   helper: null as unknown,
-  model: null as unknown,
   settingsStore: null as unknown,
-  statistics: null as unknown,
 }))
 
-vi.mock('@/composables/conf', () => ({
-  appearanceConf: state.appearanceConf,
-  useConf: () => state.conf,
-}))
 vi.mock('@/composables/useHelper', () => ({
   VITE_VERSION: '0.7.0',
   useHelper: () => state.helper,
 }))
-vi.mock('@/composables/useModel', () => ({
-  useModel: () => state.model,
-}))
 vi.mock('@/composables/useSettings', () => ({
   useSettings: () => state.settingsStore,
 }))
-vi.mock('@/composables/useStatistics', () => ({
-  useStatistics: () => state.statistics,
-}))
-vi.mock('@/components/Menu/Version.vue', () => ({
-  default: { template: '<div />' },
-}))
+vi.mock('@/components/Menu/Version.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/components/ChatBox.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/Tabs/Workbench.vue', () => ({
-  default: { name: 'Workbench', template: '<div />' },
-}))
-vi.mock('@/components/Tabs/About.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/Tabs/AI.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/Tabs/Config.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/Tabs/Logs.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/Tabs/Statistics.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('@/components/Tabs/Settings.vue', () => ({
-  default: { name: 'Settings', template: '<div />' },
-}))
-
-const TabsStub = defineComponent({
-  name: 'UTabs',
-  props: {
-    items: { type: Array, default: () => [] },
-  },
-  template:
-    '<div data-testid="tabs"><slot name="workbench" /><slot name="settings" /><slot name="logs" /><slot name="about" /></div>',
-})
 
 let App: (typeof import('@/App.vue'))['default']
+let workspaceOpen: ReturnType<typeof ref<boolean>>
 
 beforeAll(async () => {
-  state.appearanceConf = ref({
-    hideHeader: false,
-    contentOffset: 25,
-    leftChat: false,
-    defaultShowChatBox: false,
-  })
-  state.conf = {
-    confInit: vi.fn().mockResolvedValue(undefined),
-    formData: { deliveryLimit: { value: 120 } },
-  }
-  state.model = { initModel: vi.fn().mockResolvedValue(undefined) }
-  state.settingsStore = {
-    settings: reactive({
-      appearance: (state.appearanceConf as { value: Record<string, unknown> }).value,
-    }),
-    init: vi.fn().mockResolvedValue(undefined),
-  }
-  state.statistics = { todayData: reactive({ total: 0, success: 0 }) }
-  state.helper = {
-    netConf: ref(null),
-    workflow: null,
-    deliveryRuntime: {},
-    statistics: state.statistics,
-  }
-  vi.stubGlobal('useOverlay', () => ({
-    create: () => ({ open: vi.fn() }),
-  }))
+  vi.stubGlobal('useOverlay', () => ({ create: () => ({ open: vi.fn() }) }))
   App = (await import('@/App.vue')).default
 })
 
-describe('App task shell', () => {
-  it('uses the 0.7 workbench navigation without duplicated global task status', () => {
-    const wrapper = shallowMount(App, {
-      global: {
-        stubs: {
-          UApp: { template: '<div><slot /></div>' },
-          UTabs: TabsStub,
-          UButton: true,
-          UChip: { template: '<span><slot /></span>' },
-          Alert: true,
-          ChatBox: true,
-          Workbench: { template: '<div data-testid="workbench-stub" />' },
-          Settings: { template: '<div data-testid="settings-stub" />' },
-          Logs: true,
-          About: true,
+beforeEach(() => {
+  workspaceOpen = ref(false)
+  state.settingsStore = {
+    settings: reactive({
+      appearance: {
+        changeIcon: false,
+        dynamicTitle: false,
+        blurCard: false,
+        leftChat: false,
+        chatBoxWidth: 600,
+        defaultShowChatBox: false,
+        hideHeader: false,
+        listSink: false,
+        contentOffset: 25,
+      },
+      delivery: { limit: 120 },
+    }),
+  }
+  state.helper = {
+    netConf: ref(null),
+    sourceState: ref('ready'),
+    sourceError: ref(null),
+    workspaceOpen,
+    jobList: ref([]),
+    userInfo: { name: '测试账号' },
+    deliveryRuntime: { phase: ref('idle') },
+    statistics: {
+      todayData: reactive({ total: 0, success: 0 }),
+      statisticsData: ref([]),
+    },
+    openWorkspace: () => {
+      workspaceOpen.value = true
+    },
+    closeWorkspace: () => {
+      workspaceOpen.value = false
+    },
+  }
+})
+
+function mountApp() {
+  return shallowMount(App, {
+    global: {
+      stubs: {
+        UApp: { template: '<div><slot /></div>' },
+        UIcon: true,
+        Alert: true,
+        ChatBox: true,
+        Workbench: {
+          emits: ['openSettings', 'openActivity'],
+          template:
+            '<div data-testid="workbench-stub"><button data-testid="open-integrations" @click="$emit(\'openSettings\', \'integrations\')" /><button data-testid="open-activity" @click="$emit(\'openActivity\')" /></div>',
+        },
+        Activity: { template: '<div data-testid="activity-stub" />' },
+        Settings: {
+          props: ['initialSection'],
+          template: '<div data-testid="settings-stub">{{ initialSection }}</div>',
         },
       },
-    })
-
-    const labels = (wrapper.getComponent(TabsStub).props('items') as Array<{ label: string }>).map(
-      (item) => item.label,
-    )
-    expect(labels).toEqual(['工作台', '设置', '日志', '关于'])
-    expect(wrapper.find('[data-testid="workbench-stub"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="delivery-status-stub"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="settings-stub"]').exists()).toBe(true)
+    },
   })
+}
 
-  it('reacts when importing settings replaces the appearance object', async () => {
-    const wrapper = shallowMount(App, {
-      global: {
-        stubs: {
-          UApp: { template: '<div><slot /></div>' },
-          UTabs: TabsStub,
-          UButton: true,
-          UChip: { template: '<span><slot /></span>' },
-          Alert: true,
-          ChatBox: true,
-          Workbench: true,
-          Settings: true,
-          Logs: true,
-          About: true,
-        },
-      },
-    })
-    const settings = (state.settingsStore as { settings: Record<string, any> }).settings
+describe('App task-centered workspace', () => {
+  it('opens manually, exposes exactly three primary destinations and restores launcher focus', async () => {
+    const wrapper = mountApp()
 
-    settings.appearance = {
-      ...settings.appearance,
-      contentOffset: 10,
-      leftChat: true,
-    }
+    expect(wrapper.find('.bh-workspace').exists()).toBe(false)
+    expect(wrapper.get('.bh-launcher').find('svg').exists()).toBe(true)
+    await wrapper.get('.bh-launcher').trigger('click')
     await nextTick()
 
-    expect(wrapper.get('.shadow-wrapper').attributes('style') ?? '').toContain('margin-right: 10%')
+    expect(wrapper.findAll('[data-app-nav]').map((item) => item.text())).toEqual([
+      '投递任务',
+      '运行记录',
+      '设置',
+    ])
+    expect(wrapper.find('[data-testid="workbench-stub"]').exists()).toBe(true)
+    expect(wrapper.get('.bh-workspace').attributes('role')).toBe('dialog')
+    wrapper.get('[aria-label="处理记录"]')
+
+    await wrapper.findAll('[data-app-nav]')[1]!.trigger('click')
+    expect(wrapper.find('[data-testid="activity-stub"]').exists()).toBe(true)
+
+    await wrapper.get('[aria-label="最小化工作台"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('.bh-workspace').exists()).toBe(false)
+    expect(wrapper.find('.bh-launcher').exists()).toBe(true)
+  })
+
+  it('routes task actions without creating a separate delivery page', async () => {
+    const wrapper = mountApp()
+    await wrapper.get('.bh-launcher').trigger('click')
+
+    await wrapper.get('[data-testid="open-integrations"]').trigger('click')
+    expect(wrapper.get('[data-testid="settings-stub"]').text()).toBe('integrations')
+
+    await wrapper.findAll('[data-app-nav]')[0]!.trigger('click')
+    await wrapper.get('[data-testid="open-activity"]').trigger('click')
+    expect(wrapper.find('[data-testid="activity-stub"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('投递进度')
+  })
+
+  it('returns to the task page when an active task is reopened', async () => {
+    const wrapper = mountApp()
+    await wrapper.get('.bh-launcher').trigger('click')
+    await wrapper.findAll('[data-app-nav]')[2]!.trigger('click')
+    await wrapper.get('[aria-label="最小化工作台"]').trigger('click')
+
+    ;(state.helper as any).deliveryRuntime.phase.value = 'delivering'
+    await wrapper.get('.bh-launcher').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="workbench-stub"]').exists()).toBe(true)
   })
 })

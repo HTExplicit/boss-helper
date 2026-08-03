@@ -1,0 +1,238 @@
+@media (max-width: 64rem) {
+  .bh-workspace {
+    grid-template-rows: 4rem auto minmax(0, 1fr);
+  }
+
+  .bh-workspace-body {
+    display: contents;
+  }
+
+  .bh-primary-sidebar {
+    grid-row: 2;
+    display: block;
+    padding: var(--bh-space-2) var(--bh-space-4);
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--bh-border);
+  }
+
+  .bh-primary-nav {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .bh-primary-nav__item {
+    grid-template-columns: auto auto;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .bh-version-button {
+    display: none;
+  }
+
+  .bh-workspace-main {
+    grid-row: 3;
+  }
+
+  .bh-settings-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bh-settings-nav {
+    position: static;
+    display: flex;
+    overflow-x: auto;
+  }
+
+  .bh-settings-nav .bh-nav__item {
+    inline-size: auto;
+    flex: 0 0 auto;
+  }
+}
+
+@media (max-width: 48rem) {
+  .bh-workspace-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-inline: var(--bh-space-3);
+  }
+
+  .bh-header-status {
+    display: none;
+  }
+
+  .bh-workspace-main {
+    padding: var(--bh-space-3);
+  }
+
+  .bh-settings-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: visible;
+  }
+
+  .bh-settings-nav .bh-nav__item {
+    inline-size: 100%;
+    white-space: normal;
+  }
+
+  .bh-task-topbar,
+  .bh-core-rule-grid,
+  .bh-delivery-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bh-task-topbar__quota {
+    display: flex;
+    min-block-size: 3rem;
+    align-items: center;
+    justify-content: space-between;
+    padding-inline: var(--bh-space-4);
+  }
+
+  .bh-task-steps {
+    padding-inline: var(--bh-space-2);
+  }
+
+  .bh-task-steps li {
+    grid-template-columns: auto;
+    justify-items: center;
+    padding-inline: var(--bh-space-1);
+    text-align: center;
+  }
+
+  .bh-task-steps li > span:last-child small {
+    display: none;
+  }
+
+  .bh-task-config,
+  .bh-review-stage,
+  .bh-delivery-monitor {
+    gap: var(--bh-space-4);
+    padding: var(--bh-space-4);
+  }
+
+  .bh-section-heading,
+  .bh-results-panel__header,
+  .bh-results-toolbar,
+  .bh-primary-action-bar,
+  .bh-safety-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .bh-safety-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bh-primary-action-bar {
+    inset-block-end: calc(var(--bh-space-4) * -1);
+  }
+
+  .bh-primary-action-bar [data-slot='base'] {
+    inline-size: 100%;
+  }
+
+  .bh-more-rules {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .bh-more-rules .bh-status {
+    display: none;
+  }
+
+  .bh-segmented-control {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    inline-size: 100%;
+  }
+
+  .bh-job-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bh-job-row__facts {
+    max-inline-size: none;
+    justify-content: flex-start;
+  }
+
+  .bh-metric-grid--three,
+  .bh-confirmation-summary__hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bh-filter-drawer {
+    inline-size: 100vw;
+  }
+
+  .bh-log-table,
+  .bh-log-table tbody,
+  .bh-log-table tr,
+  .bh-log-table td {
+    display: block;
+    inline-size: 100%;
+  }
+
+  .bh-log-table {
+    border: 0;
+    background: transparent;
+  }
+
+  .bh-log-table thead {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .bh-log-table tbody {
+    display: grid;
+    gap: var(--bh-space-3);
+  }
+
+  .bh-log-table tr {
+    padding: var(--bh-space-3) var(--bh-space-4);
+    border: 1px solid var(--bh-border);
+    border-radius: var(--bh-radius-lg);
+    background: var(--bh-surface);
+  }
+
+  .bh-log-table td {
+    padding: var(--bh-space-2) 0;
+    border: 0;
+  }
+
+  .bh-log-table td:last-child .bh-button {
+    inline-size: 100%;
+  }
+}
+
+@media (max-width: 30rem) {
+  .bh-brand__copy p,
+  .bh-primary-nav__item svg {
+    display: none;
+  }
+
+  .bh-primary-nav__item {
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline: var(--bh-space-1);
+  }
+
+  .bh-workspace-main {
+    padding: var(--bh-space-2);
+  }
+
+  .bh-task-config,
+  .bh-review-stage,
+  .bh-delivery-monitor {
+    padding: var(--bh-space-3);
+  }
+
+  .bh-section-heading h2 {
+    font-size: var(--bh-text-xl);
+  }
+
+  .bh-metric-grid--two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
