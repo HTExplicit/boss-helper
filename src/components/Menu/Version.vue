@@ -10,48 +10,43 @@ const emits = defineEmits<{
 </script>
 
 <template>
-  <UModal title="BossHelper扩展商店" @open="helper.initNetConf">
+  <UModal title="扩展与更新" @open="helper.initNetConf">
     <template #body>
-      <div>
-        <div style="text-align: center; font-size: 14px; color: #606266">
-          你的版本: {{ VITE_VERSION }}
+      <div class="bh-stack">
+        <div class="bh-rule-group bh-stack">
+          <div class="bh-cluster">
+            <span class="bh-status">当前版本 {{ VITE_VERSION }}</span>
+            <span class="bh-status" data-state="info">
+              最新版本 {{ helper.netConf.value?.version ?? '正在获取' }}
+            </span>
+          </div>
+          <div>
+            <strong>更新内容</strong>
+            <p class="bh-muted whitespace-pre-line">
+              {{ helper.netConf.value?.version_description ?? '暂未获取到更新日志' }}
+            </p>
+          </div>
         </div>
-        <div style="text-align: center; font-size: 14px; color: #606266">
-          最新版本: {{ helper.netConf.value?.version ?? '暂未获取到版本信息' }}
-        </div>
-        <div style="text-align: center; font-size: 16px; color: #606266">更新内容：</div>
-        <div style="text-align: center; font-size: 14px; color: #606266; white-space: pre-line">
-          {{ helper.netConf.value?.version_description ?? '暂未获取到更新日志' }}
-        </div>
-      </div>
-      <div class="flex flex-wrap gap-2">
-        <a
-          v-for="(item, key) in store"
-          :key="key"
-          class="group"
-          :href="helper.netConf.value?.store?.[key]?.[1] ?? item[2]"
-          target="_blank"
-        >
-          <div
-            class="flex h-45 w-35 flex-col items-center gap-2.5 rounded-[12px] border border-[#f6f6f7] bg-[#f6f6f7] p-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.06)] transition-[border-color,background-color] duration-250 group-hover:border-[#2fffd9] group-hover:bg-[#bbf8fa]"
+        <div class="bh-rule-grid" aria-label="扩展安装渠道">
+          <a
+            v-for="(item, key) in store"
+            :key="key"
+            class="bh-rule-group bh-stack"
+            :href="helper.netConf.value?.store?.[key]?.[1] ?? item[2]"
+            target="_blank"
+            rel="noopener noreferrer"
           >
             <component :is="item[0]" />
-            <img
-              :src="helper.netConf.value?.store?.[key]?.[2] ?? item[3]"
-              alt="store"
-              class="h-5"
-            />
-            <span>{{ helper.netConf.value?.store?.[key]?.[0] ?? item[1] }}</span>
-          </div>
-        </a>
+            <strong>{{ helper.netConf.value?.store?.[key]?.[0] ?? item[1] }}</strong>
+            <span class="bh-muted">打开安装页面</span>
+          </a>
+        </div>
       </div>
     </template>
     <template #footer>
-      <div class="dialog-footer">
-        <UButton color="primary" @click="emits('close', false)"> 关闭 </UButton>
+      <div class="bh-row-actions">
+        <UButton class="bh-button" color="primary" @click="emits('close', false)">关闭</UButton>
       </div>
     </template>
   </UModal>
 </template>
-
-<style lang="scss" scoped></style>

@@ -1,42 +1,38 @@
 import { ref } from 'vue'
 
 import { defineUnlistedScript } from '#imports'
-import { appearanceConf, useConf } from '@/composables/conf'
+import {
+  BossHelperError,
+  LimitError,
+  RateLimitError,
+  UnknownDeliveryResultError,
+  UnknownError,
+} from '@/composables/useApplying/deliverError'
 import { createLazyObject, isInitialized, WorkflowData } from '@/composables/useApplying/type'
+import { DeliveryRuntime } from '@/composables/useDeliveryRuntime'
 import { HelperContext, JobData } from '@/composables/useHelper'
-import { AlertItem, ConfigAccordionItem } from '@/composables/useHelper/type'
+import { useSettings } from '@/composables/useSettings'
 import { getRootVue, useHookVueData, useHookVueFn } from '@/composables/useVue'
 import { run } from '@/index'
 import { counter } from '@/message'
+import {
+  evaluateAiScreening,
+  evaluateMapScreening,
+  generateAiGreeting,
+} from '@/services/advancedScreening'
 import { FormDataInput } from '@/types/formData'
-import elmGetter from '@/utils/elmGetter'
+import { renderTemplate } from '@/utils/ai'
 import { logger } from '@/utils/logger'
 
 import { GeekChatClientManager } from './chat'
-import { BoosJobData, bossWorkflow } from './delivery'
-import { uploadImage } from './requests'
-import { BossZpDetailData, BossZpJobItemData } from './types'
+import { convertBossJob } from './jobAdapter'
+import { getBossData, getJobDetail, sendPublishReq, uploadImage } from './requests'
+import { BossZpBossData, BossZpDetailData, BossZpJobItemData } from './types'
 
-function removeAd() {
-  // 新职位发布时通知我
-  void elmGetter.rm('.job-list-wrapper .subscribe-weixin-wrapper')
-  // 侧栏
-  void elmGetter.rm('.job-side-wrapper')
-  // 侧边悬浮框
-  void elmGetter.rm('.side-bar-box')
-  // 搜索栏登录框
-  void elmGetter.rm('.go-login-btn')
-  // 底部页脚
-  // elmGetter.rm("#footer-wrapper");
-
-  // 新版: 微信扫码
-  void elmGetter.rm('.c-subscribe-weixin')
-  // 新版: 求职工具
-  void elmGetter.rm('.c-job-tools.job-tools')
-  // 新版: 热门职位
-  void elmGetter.rm('.c-hot-link.hot-link')
-  // 新版: 面包屑
-  void elmGetter.rm('.c-breadcrumb')
+type BossJobData = {
+  jobitem: BossZpJobItemData
+  detail: BossZpDetailData
+  boss: BossZpBossData
 }
 
 const initChange = useHookVueFn('#wrap .page-job-wrapper', 'pageChangeAction')
@@ -45,106 +41,66 @@ const initSearch = useHookVueFn('#wrap .page-job-wrapper,.job-recommend-main,.pa
   'onSearch',
 ])
 
-function formatActiveTime(timestamp: number): string {
-  const now = Date.now()
-  const diff = now - timestamp
-  const day = 24 * 60 * 60 * 1000
+const JOB_DETAIL_MIN_INTERVAL_MS = 2500
 
-  if (diff < day) return '今日活跃'
-  if (diff < 2 * day) return '昨日活跃'
-  if (diff < 7 * day) return '本周活跃'
-  if (diff < 30 * day) return '本月活跃'
-  return '较久未活跃'
+function normalizeRoutePath(path: string): string {
+  const pathname = path.split(/[?#]/, 1)[0] || '/'
+  return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
 }
 
-function convertBossZpJobItemToJobData(item: BossZpJobItemData): JobData {
-  const key = `boss::${item.encryptJobId}`
-
-  return {
-    key,
-    link: `https://www.zhipin.com/job_detail/${item.encryptJobId}.html`,
-    jobName: item.jobName,
-    positionName: item.jobName,
-    jobDescription: '',
-
-    // 经验和学历要求 - 从 jobLabels 中解析或直接使用
-    experienceName: item.jobExperience || item.jobLabels?.[0] || '经验不限',
-    degreeName: item.jobDegree || '学历不限',
-    salary: item.salaryDesc,
-
-    // 地址相关
-    address: [item.cityName, item.areaDistrict, item.businessDistrict].filter(Boolean).join('-'),
-    addressCoords: item.gps ? [item.gps.longitude, item.gps.latitude] : undefined,
-
-    // 技能标签
-    showSkills: item.skills || [],
-    jobLabels: item.jobLabels || [],
-    skills: item.skills || [],
-
-    // 活跃时间 - 从 lastModifyTime 获取
-    activeTime: item.lastModifyTime,
-    activeTimeStr: item.lastModifyTime ? formatActiveTime(item.lastModifyTime) : undefined,
-
-    // 福利
-    welfareList: item.welfareList,
-
-    // 招聘者信息
-    boss: {
-      link: `https://www.zhipin.com/boss_detail/${item.encryptBossId}.html`,
-      name: item.bossName,
-      title: item.bossTitle,
-      avatar: item.bossAvatar,
-      certificated: item.bossCert > 0,
-      isHeadhunter: item.goldHunter === 1,
-      isFriend: false,
-      isOnline: item.bossOnline ?? false,
-    },
-
-    // 公司品牌信息
-    brand: {
-      link: `https://www.zhipin.com/gongsi/${item.encryptBrandId}.html`,
-      name: item.brandName,
-      logo: item.brandLogo,
-      scale: item.brandScaleName,
-      industry: item.brandIndustry,
-      stageName: item.brandStageName,
-      introduce: '',
-      labels: [],
-    },
-
-    // 状态信息
-    // status: {
-    //   status: item.contact ? 'warn' : 'pending',
-    //   msg: item.contact ? '已沟通' : '未开始',
-    // },
+function waitWithSignal(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  if (milliseconds <= 0) return Promise.resolve()
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('岗位来源已切换', 'AbortError'))
   }
+  return new Promise((resolve, reject) => {
+    const finish = (error?: unknown): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      if (error) reject(error)
+      else resolve()
+    }
+    const onAbort = (): void =>
+      finish(signal?.reason ?? new DOMException('岗位来源已切换', 'AbortError'))
+    const timer = setTimeout(() => finish(), milliseconds)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
-export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}> {
-  private static instance: HTMLElement | null = null
+export class BossHelperCtx extends HelperContext<BossHelperCtx, BossJobData, {}> {
   label = 'Boss直聘'
   key = 'boss'
 
-  geek!: GeekChatClientManager
+  geek: GeekChatClientManager | null = null
 
   _page = ref({ page: 1, pageSize: 15 })
   _pageHasMore = ref(true)
-  _jobDetail = ref<BossZpDetailData>()
-  _pageChange = (_v: number) => {
+  _pageChange: (value: number) => void = (_value: number) => {
     throw new Error('pageChange is undefined')
   }
-  _clickJobCardAction = (_: BossZpJobItemData) => {}
   _jobList: Ref<BossZpJobItemData[]>
-  _jobDataMap: Map<string, BoosJobData>
+  _jobDataMap: Map<string, BossJobData>
 
   rootVue: any = null
-  jobMaps: Map<string, WorkflowData<BoosJobData, {}>>
+  jobMaps: Map<string, WorkflowData<BossJobData, {}>>
   jobList: Ref<JobData[]>
+  private sourceGeneration = 0
+  private sourceQueue: Promise<void> = Promise.resolve()
+  private sourceController: AbortController | null = null
+  private sourceCleanups: Array<() => void> = []
+  private jobRefreshQueue: Promise<void> = Promise.resolve()
+  private detailLoads = new Map<string, Promise<void>>()
+  private detailRequestQueue: Promise<void> = Promise.resolve()
+  private lastDetailRequestStartedAt = 0
+  private geekPromise: Promise<GeekChatClientManager> | null = null
+  private routeHookInstalled = false
+  private activeSourcePath: string | null = null
+  private activeAccountId: string | null = null
 
   constructor() {
     const jobList = ref<JobData[]>([])
     const _jobList = ref<BossZpJobItemData[]>([])
-    const _jobListMap = new Map<string, BoosJobData>()
+    const _jobListMap = new Map<string, BossJobData>()
 
     super()
 
@@ -153,6 +109,134 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     this._jobDataMap = _jobListMap
 
     this.jobMaps = reactive(new Map())
+    const settingsStore = useSettings()
+    this.deliveryRuntime = new DeliveryRuntime({
+      accountId: () => this.uid,
+      deliveredToday: () => this.statistics.todayData.success,
+      jobs: this.jobList,
+      sourceState: this.sourceState,
+      storage: settingsStore.storage,
+      settingsStore,
+      loadDetails: async (job) => {
+        await this.onJobCardClick(job.key)
+        const data = this.jobMaps.get(job.key)
+        if (!data || !isInitialized(data.rawData.detail)) {
+          throw new Error('岗位详情未初始化')
+        }
+        const detail = data.rawData.detail
+        return {
+          jobDescription: typeof job.jobDescription === 'string' ? job.jobDescription : '',
+          fullAddress: typeof job.address === 'string' ? job.address : '',
+          recruiterTitle: typeof job.boss.title === 'string' ? job.boss.title : '',
+          activeTime: job.activeTime,
+          isGoldHr: String(detail.bossInfo.avatarStickerUrl ?? '').includes(
+            '492b4ca74ee6ee7bfecf8d0d363780c68ad8b582857d894c8eae833b21840fb6',
+          ),
+        }
+      },
+      loadNextPage: (waitSeconds) =>
+        this.loadMoreJob(
+          new Promise((resolve) => setTimeout(resolve, Math.max(0, waitSeconds) * 1000)),
+        ),
+      evaluateMap: (job, details) => evaluateMapScreening(job, details, settingsStore.settings),
+      evaluateAi: async (job, details) => {
+        const result = await evaluateAiScreening(job, details, settingsStore.settings)
+        const data = this.jobMaps.get(job.key)
+        if (data) this.chatModel.recordText(data, 'assistant', `AI 筛选：${result.reason}`)
+        return result
+      },
+      postDelivery: async (job) => {
+        const rawData = this._jobDataMap.get(job.key)
+        if (!rawData) throw new Error('岗位原始数据不存在')
+        return sendPublishReq({
+          securityId: rawData.jobitem.securityId,
+          encryptJobId: rawData.jobitem.encryptJobId,
+        })
+      },
+      classifyError: (error) => {
+        if (error instanceof LimitError) return 'quota'
+        if (error instanceof RateLimitError) return 'rate-limit'
+        if (error instanceof UnknownDeliveryResultError) return 'unknown'
+        return 'ordinary'
+      },
+      onStart: (job) => {
+        this.currentJob.value = job.key
+        this.jobResultMaps.set(job.key, { status: 'request', msg: '正在投递' })
+      },
+      onSuccess: async (job) => {
+        this.statistics.todayData.total += 1
+        this.statistics.todayData.success += 1
+        this.jobResultMaps.set(job.key, { status: 'success', msg: '投递成功' })
+        this.logs.add(job)
+        const currentSettings = settingsStore.settings
+        const greeting = currentSettings.message
+        if (!currentSettings.ai.greetingEnabled && !greeting.customGreetingEnabled) return
+
+        const data = this.jobMaps.get(job.key)
+        if (!data) return
+        try {
+          await this.onJobCardClick(job.key)
+          data.rawData.boss = await getBossData({
+            securityId: data.rawData.jobitem.securityId,
+            encryptUserId: this.uid,
+          })
+          let message = currentSettings.ai.greetingEnabled
+            ? await generateAiGreeting(
+                {
+                  jobName: job.jobName,
+                  companyName: job.brand.name,
+                  recruiterTitle: job.boss.title,
+                },
+                currentSettings,
+              )
+            : greeting.customGreeting
+          if (currentSettings.ai.greetingEnabled) {
+            this.chatModel.recordText(data, 'greetings', message)
+          }
+          if (greeting.greetingVariables) {
+            message = renderTemplate(message, { ...data, jobData: job })
+          }
+          if (greeting.sendDelaySeconds > 0) {
+            await new Promise((resolve) => setTimeout(resolve, greeting.sendDelaySeconds * 1000))
+          }
+          await this.sendMessage(data, message)
+        } catch (error) {
+          this.logs.add(
+            job,
+            error instanceof BossHelperError
+              ? error
+              : new UnknownError(error instanceof Error ? error.message : String(error)),
+            undefined,
+            '岗位已投递成功，但自定义招呼语发送失败',
+          )
+        }
+      },
+      onFailure: (job, error) => {
+        this.statistics.todayData.total += 1
+        const kind = error instanceof BossHelperError ? error.state : 'error'
+        this.jobResultMaps.set(job.key, {
+          status: kind === 'warning' ? 'warn' : 'error',
+          msg: error instanceof Error ? error.message : String(error),
+        })
+        this.logs.add(
+          job,
+          error instanceof BossHelperError
+            ? error
+            : new UnknownError(error instanceof Error ? error.message : String(error)),
+        )
+      },
+      onPhaseChange: (phase, snapshot) => {
+        if (phase === 'completed') {
+          void this.notification(
+            `投递完成：成功 ${snapshot.successCount}，失败 ${snapshot.failureCount}`,
+          )
+        } else if (phase === 'paused' && snapshot.pauseReason !== '用户暂停') {
+          void this.notification(snapshot.pauseReason ?? '投递已暂停')
+        } else if (phase === 'error') {
+          void this.notification(snapshot.error ?? '投递任务发生错误')
+        }
+      },
+    })
   }
 
   get uid() {
@@ -176,18 +260,19 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
 
   static async new() {
     const ctx = new BossHelperCtx()
-    ctx.rootVue = await getRootVue()
-    ctx.workflow = await bossWorkflow(ctx)
+    await Promise.all([useSettings().init(), ctx.statistics.updateStatistics()])
     return ctx
   }
 
   async loadMoreJob(delay: Promise<any>): Promise<boolean> {
+    if (!this._pageHasMore.value) return false
     try {
       const oldLen = this._jobList.value.length
       const oldFirstJobId = this._jobList.value[0]?.encryptJobId ?? ''
 
       this._pageChange(this._page.value.page + 1)
       await delay
+      await this.jobRefreshQueue
       const currentFirstJobId = this._jobList.value[0]?.encryptJobId ?? ''
       if (
         (location.href.includes('/web/geek/job-recommend') ||
@@ -205,16 +290,10 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     return true
   }
 
-  async start() {
-    if (!this.workflow) {
-      this.workflow = await bossWorkflow(this)
-    }
-    await this.workflow.executeAll(this._jobDataMap)
-  }
-
-  async sendMessage(data: WorkflowData<BoosJobData, {}>, msgs: FormDataInput['value']) {
+  async sendMessage(data: WorkflowData<BossJobData, {}>, msgs: FormDataInput['value']) {
     logger.info('发送消息', { jobKey: data.jobData.key, msg: msgs })
 
+    const geek = await this.ensureGeek()
     const stanza = {
       uid: Number(data.rawData.boss.data.bossId),
       friendSource: data.rawData.detail.bossInfo.bossSource ?? 0,
@@ -238,20 +317,20 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
         const file = new File([u8Array.buffer], response.name, { type: response.type })
         const img = await uploadImage(data.rawData.boss.data.securityId, file)
 
-        m = this.geek.msgBuilder.createImageMessage(stanza, {
+        m = geek.msgBuilder.createImageMessage(stanza, {
           content: {
             iid: 0,
             ...img,
           },
         })
       } else if (msg.type === 'text') {
-        m = this.geek.msgBuilder.createTextMessage(stanza, {
+        m = geek.msgBuilder.createTextMessage(stanza, {
           text: msg.content,
         })
       } else {
         throw new Error('不支持的消息类型:' + msg['type'])
       }
-      this.geek.client.publish('chat', this.geek.msgBuilder.encode(m), {
+      geek.client.publish('chat', geek.msgBuilder.encode(m), {
         qos: 1,
         retain: true,
       })
@@ -259,306 +338,160 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     }
   }
 
-  async onMount(path?: string) {
-    if (!path) {
-      path = this.rootVue.$route.path
-    }
-
-    try {
-      if (await elmGetter.get('boss-helper-job', 3000)) {
-        return
-      }
-    } catch {}
-
-    if (BossHelperCtx.instance) {
-      BossHelperCtx.instance.remove()
-      BossHelperCtx.instance = null
-    }
-    // TODO: 移除menu, 可能导致nuxtui实例冲突
-    // if (!document.querySelector('boss-helper-menu')) {
-    //   const menuElement = document.createElement('boss-helper-menu')
-    //   document.body.appendChild(menuElement)
-    // }
-    const elm = await elmGetter.get(
-      '.job-search-wrapper,.job-recommend-main,.page-jobs .page-jobs-main',
-    )
-
-    const appElement = document.createElement('boss-helper-job')
-    BossHelperCtx.instance = appElement
-    elm.insertBefore(appElement, elm.firstChild)
-    removeAd()
-
-    await this._initPage()
-    await this._initPageChange()
-    await this._initJobDetail()
-    await this._initClickJobCardAction()
-    await this._initJobList()
-
-    this.initNetConf()
-    const contentElm = elm.querySelector<HTMLDivElement>('.recommend-result-inner')
-    this.geek = new GeekChatClientManager()
-    await this.geek.connect()
-    watch(
-      appearanceConf.value,
-      (v) => {
-        if (!contentElm) return
-        contentElm.style.marginRight =
-          v.leftChat && v.contentOffset != 25 ? `${v.contentOffset}%` : 'unset'
-        contentElm.style.marginLeft =
-          !v.leftChat && v.contentOffset != 25 ? `${v.contentOffset}%` : 'unset'
-      },
-      { immediate: true },
-    )
+  async onMount(path = location.pathname): Promise<void> {
+    path = normalizeRoutePath(path)
+    this.activeSourcePath = path
+    const generation = ++this.sourceGeneration
+    this.sourceController?.abort(new DOMException('岗位来源已切换', 'AbortError'))
+    const controller = new AbortController()
+    this.sourceController = controller
+    this.sourceQueue = this.sourceQueue
+      .catch(() => {})
+      .then(() => this.bindSource(path, generation, controller.signal))
+    return this.sourceQueue
   }
-  getConfigItems() {
-    const conf = useConf()
-    return computed<[AlertItem[], (ConfigAccordionItem | false)[]]>(() => {
-      return [
-        [
-          {
-            type: 'alert',
-            id: 'config-alert-1',
-            showIcon: true,
-            title: '进行配置前都请先阅读完整的帮助文档，再进行配置，如有bug请反馈',
-            color: 'success',
-            description:
-              '滚动到底部，差不多150个岗位左右，也会自动停止, 刷新或者变更期望重新获取新的岗位即可。',
-          },
-          {
-            type: 'alert',
-            id: 'config-alert-2',
-            showIcon: true,
-            color: 'success',
-            description: '使用自定义招呼语前 推荐禁用boss直聘自带招呼语',
-            actions: [
-              {
-                label: '前往',
-                color: 'neutral',
-                variant: 'subtle',
-                onClick: () => {
-                  window.open('https://www.zhipin.com/web/geek/notify-set?type=greetSet', '_blank')
-                },
-              },
-            ],
-          },
-          {
-            type: 'alert',
-            id: 'config-alert-3',
-            color: 'success',
-            description:
-              '所有配置选项皆有帮助提示，不懂用法请进入帮助模式进行查看，若是对帮助说明有疑问请反馈最好能给出改进意见。',
-          },
-        ],
-        [
-          {
-            label: '筛选配置',
-            value: 'filter',
-            items: [
-              {
-                type: 'alert',
-                id: 'filter-config-alert-enable',
-                title: '复选框打钩才会启用，别忘记打钩启用哦。保存也别忘了',
-                description: '排除和包含可点击切换，混合模式适用性过低难以配置不会考虑开发',
-                color: 'success',
-                showIcon: true,
-              },
-              {
-                type: 'div',
-                class: 'grid grid-cols-2 gap-2 mt-2 w-full',
 
-                items: [
-                  {
-                    type: 'select',
-                    key: 'company',
-                  },
-                  {
-                    type: 'select',
-                    key: 'jobTitle',
-                  },
-                  {
-                    type: 'select',
-                    key: 'jobContent',
-                  },
-                  {
-                    type: 'select',
-                    key: 'hrPosition',
-                  },
-                  conf.configLevel.intermediate && {
-                    type: 'select',
-                    key: 'jobAddress',
-                  },
-                  {
-                    type: 'div',
-                  },
-                ],
-              },
-              {
-                type: 'div',
-                class: 'flex gap-2 mt-3',
-                items: [
-                  conf.configLevel.intermediate && {
-                    type: 'salaryRange',
-                    key: 'salaryRange',
-                  },
-                  conf.configLevel.intermediate && {
-                    type: 'companySizeRange',
-                    key: 'companySizeRange',
-                  },
-                ],
-              },
-              {
-                type: 'div',
-                class: 'col-span-full flex flex-wrap gap-2 mt-3',
-                items: [
-                  conf.configLevel.intermediate && {
-                    type: 'checkbox',
-                    key: 'activityFilter',
-                  },
-                  {
-                    type: 'checkbox',
-                    key: 'goldHunterFilter',
-                  },
-                  {
-                    type: 'checkbox',
-                    key: 'friendStatus',
-                  },
-                  {
-                    type: 'checkbox',
-                    key: 'bossGoldMedalHr',
-                  },
-                  conf.configLevel.intermediate && {
-                    type: 'checkbox',
-                    key: 'sameCompanyFilter',
-                  },
-                  conf.configLevel.intermediate && {
-                    type: 'checkbox',
-                    key: 'sameHrFilter',
-                  },
-                ],
-              },
-            ],
-          },
-          conf.configLevel.intermediate && {
-            label: '招呼语配置',
-            value: 'greetings',
-            items: [{ type: 'customGreeting', key: 'customGreeting' }],
-          },
-          {
-            label: '外观配置',
-            value: 'appearance',
-            items: [{ type: 'appearance', key: 'appearance' }],
-          },
-          conf.configLevel.advanced && {
-            label: '地址配置',
-            value: 'address',
-            items: [{ type: 'address', key: 'address' }],
-          },
-          conf.configLevel.intermediate && {
-            label: '延迟配置',
-            value: 'delay',
-            items: [
-              {
-                type: 'div',
-                class: 'grid grid-cols-2 gap-3',
-                items: [
-                  {
-                    type: 'inputNumber',
-                    key: 'delayDeliveryStarts',
-                    fieldProps: {
-                      label: '投递开始',
-                      'data-help': '点击投递按钮会等待一段时间,默认值10s',
-                    },
-                    inputNumberProps: {
-                      min: 1,
-                      max: 99999,
-                    },
-                  },
-                  {
-                    type: 'inputNumber',
-                    key: 'delayDeliveryInterval',
-                    fieldProps: {
-                      label: '投递间隔',
-                      'data-help': '每个投递的间隔,太快易风控,默认值2s',
-                    },
-                    inputNumberProps: {
-                      min: 1,
-                      max: 99999,
-                    },
-                  },
-                  {
-                    type: 'inputNumber',
-                    key: 'delayDeliveryPageNext',
-                    fieldProps: {
-                      label: '投递翻页',
-                      'data-help': '投递完下一页之后等待的间隔,太快易风控,默认值60s',
-                    },
-                    inputNumberProps: {
-                      min: 1,
-                      max: 99999,
-                    },
-                  },
-                  {
-                    type: 'inputNumber',
-                    key: 'delayMessageSending',
-                    fieldProps: {
-                      label: '消息发送',
-                      'data-help':
-                        '暂未实现 ,在发送消息前允许等待一定的时间让用户来修改或手动发送,默认值5s',
-                    },
-                    inputNumberProps: {
-                      min: 1,
-                      max: 99999,
-                      disable: true,
-                    },
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      ]
+  async observeRoutes(): Promise<void> {
+    if (this.routeHookInstalled) return
+    this.routeHookInstalled = true
+    window.addEventListener('popstate', () => {
+      this.handleObservedRoute(location.pathname)
     })
-  }
-  async onJobCardClick(key: string) {
-    // const detail = await requestDetail({
-    //   securityId: job.rawData.jobitem.securityId,
-    //   lid: job.rawData.jobitem.encryptJobId,
-    // }).then((r) => r.zpData)
-    const job = this.jobMaps.get(key)
-    if (!job) {
-      throw new Error('未找到job数据')
+    try {
+      this.rootVue ??= await getRootVue()
+      this.rootVue.$router?.afterHooks?.push((to: { path: string }) => {
+        this.handleObservedRoute(to.path)
+      })
+    } catch (error) {
+      logger.warn('路由监听初始化失败', error)
     }
-    if (isInitialized(job.rawData.detail)) {
+  }
+
+  private handleObservedRoute(path: string): void {
+    const normalized = normalizeRoutePath(path)
+    if (normalized === this.activeSourcePath) return
+    void this.onMount(normalized)
+  }
+
+  private handleObservedAccount(accountId: string, path: string): boolean {
+    if (!accountId) return false
+    if (this.activeAccountId == null) {
+      this.activeAccountId = accountId
+      return false
+    }
+    if (this.activeAccountId === accountId) return false
+    this.activeAccountId = accountId
+    void this.onMount(path)
+    return true
+  }
+
+  private isSupportedRoute(path: string): boolean {
+    return path.includes('/web/geek/job-recommend') || path.includes('/web/geek/jobs')
+  }
+
+  private async bindSource(path: string, generation: number, signal: AbortSignal): Promise<void> {
+    this.releaseSourceBindings('岗位来源已切换')
+    if (generation !== this.sourceGeneration) return
+    this.sourceError.value = null
+    this.jobList.value = []
+    this.jobMaps.clear()
+    this._jobDataMap.clear()
+
+    if (!this.isSupportedRoute(path)) {
+      this.sourceState.value = 'unsupported'
+      await this.queueJobsChanged(generation)
       return
     }
-    this._clickJobCardAction(job.rawData.jobitem)
-    const detail = await new Promise<BossZpDetailData>((resolve, reject) => {
-      setTimeout(() => {
-        reject(new Error('bossZpDetailData获取超时'))
-      }, 1000 * 60)
-      const interval = setInterval(() => {
-        if (this._jobDetail.value && this._jobDetail.value.lid === job.rawData.jobitem.lid) {
-          resolve(this._jobDetail.value)
-          clearInterval(interval)
-        }
-      }, 100)
+
+    this.sourceState.value = 'loading'
+    try {
+      this.rootVue ??= await getRootVue(signal)
+      await this._initPage(signal)
+      await this._initPageChange(signal)
+      await this._initJobList(generation, signal)
+      if (generation !== this.sourceGeneration) return
+      this.sourceState.value = this.jobList.value.length > 0 ? 'ready' : 'empty'
+    } catch (error) {
+      if (generation !== this.sourceGeneration) return
+      this.releaseSourceBindings('岗位来源初始化失败')
+      this.sourceState.value = 'error'
+      this.sourceError.value = error instanceof Error ? error.message : String(error)
+      logger.error('岗位来源初始化失败', error)
+    }
+  }
+
+  private releaseSourceBindings(reason: string): void {
+    for (const cleanup of this.sourceCleanups.splice(0)) cleanup()
+    this.detailLoads.clear()
+    logger.debug('岗位来源绑定已释放', reason)
+  }
+
+  private async ensureGeek(): Promise<GeekChatClientManager> {
+    if (this.geek) return this.geek
+    if (!this.geekPromise) {
+      this.geekPromise = (async () => {
+        const geek = new GeekChatClientManager()
+        await geek.connect()
+        this.geek = geek
+        return geek
+      })().finally(() => {
+        this.geekPromise = null
+      })
+    }
+    return this.geekPromise
+  }
+
+  async onJobCardClick(key: string): Promise<void> {
+    const existing = this.detailLoads.get(key)
+    if (existing) return existing
+    const generation = this.sourceGeneration
+    const loading = this.loadJobDetails(key, generation).finally(() => {
+      if (this.detailLoads.get(key) === loading) this.detailLoads.delete(key)
     })
+    this.detailLoads.set(key, loading)
+    return loading
+  }
+
+  private async loadJobDetails(key: string, generation: number): Promise<void> {
+    const job = this.jobMaps.get(key)
+    if (!job) throw new Error('岗位数据不存在')
+    if (isInitialized(job.rawData.detail)) return
+
+    const signal = this.sourceController?.signal
+    const detail = await this.queueJobDetailRequest(
+      () =>
+        getJobDetail(
+          {
+            securityId: job.rawData.jobitem.securityId,
+            lid: job.rawData.jobitem.lid,
+          },
+          signal,
+        ),
+      signal,
+    )
+    if (generation !== this.sourceGeneration) throw new Error('岗位来源已切换')
 
     job.rawData.detail = detail
     const targetJob = job.jobData
-    targetJob.activeTime = detail.brandComInfo.activeTime
-    targetJob.activeTimeStr = detail.bossInfo.activeTimeDesc
-    targetJob.jobDescription = detail.jobInfo.postDescription
-    targetJob.city = detail.jobInfo.locationName
-    targetJob.address = detail.jobInfo.address
-    targetJob.addressCoords = [detail.jobInfo.longitude, detail.jobInfo.latitude]
-
+    targetJob.activeTime = Number.isFinite(detail.brandComInfo.activeTime)
+      ? detail.brandComInfo.activeTime
+      : undefined
+    targetJob.activeTimeStr =
+      typeof detail.bossInfo.activeTimeDesc === 'string' ? detail.bossInfo.activeTimeDesc : ''
+    targetJob.jobDescription =
+      typeof detail.jobInfo.postDescription === 'string' ? detail.jobInfo.postDescription : ''
+    targetJob.city =
+      typeof detail.jobInfo.locationName === 'string' ? detail.jobInfo.locationName : ''
+    targetJob.address = typeof detail.jobInfo.address === 'string' ? detail.jobInfo.address : ''
+    targetJob.addressCoords =
+      Number.isFinite(detail.jobInfo.longitude) && Number.isFinite(detail.jobInfo.latitude)
+        ? [detail.jobInfo.longitude, detail.jobInfo.latitude]
+        : undefined
     targetJob.boss = {
       ...targetJob.boss,
       isOnline: detail.bossInfo.bossOnline,
       isCertificated: detail.bossInfo.certificated,
     }
-
     targetJob.brand = {
       ...targetJob.brand,
       labels: detail.brandComInfo.labels,
@@ -567,25 +500,42 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     }
     this.jobMaps.set(key, job)
   }
-  async _initJobList() {
-    useHookVueData(
+
+  private queueJobDetailRequest<T>(request: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const queued = this.detailRequestQueue
+      .catch(() => {})
+      .then(async () => {
+        const wait = Math.max(
+          0,
+          JOB_DETAIL_MIN_INTERVAL_MS - (Date.now() - this.lastDetailRequestStartedAt),
+        )
+        await waitWithSignal(wait, signal)
+        if (signal?.aborted) {
+          throw signal.reason ?? new DOMException('岗位来源已切换', 'AbortError')
+        }
+        this.lastDetailRequestStartedAt = Date.now()
+        return request()
+      })
+    this.detailRequestQueue = queued.then(
+      () => undefined,
+      () => undefined,
+    )
+    return queued
+  }
+  async _initJobList(generation: number, signal?: AbortSignal): Promise<void> {
+    const cleanup = await useHookVueData<BossZpJobItemData[]>(
       '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
       'jobList',
       this._jobList,
-      (v) => {
-        this.jobList.value = v.map((item) => {
-          // const jobData = convertBossZpJobItemToJobData(item)
-          // if (this.conf.formData.useCache.value) {
-          //   const cacheCheck = checkJobCache(jobData.key)
-          //   if (cacheCheck) {
-          //     jobData.status = {
-          //       status: cacheCheck.status,
-          //       msg: `${cacheCheck.message} (缓存)`,
-          //     }
-          //   }
-          // }
-          const job = convertBossZpJobItemToJobData(item)
-
+      (items) => {
+        if (generation !== this.sourceGeneration) return
+        if (this.handleObservedAccount(window._PAGE.encryptUserId ?? '', location.pathname)) {
+          return
+        }
+        const activeKeys = new Set<string>()
+        this.jobList.value = items.map((item) => {
+          const job = convertBossJob(item)
+          activeKeys.add(job.key)
           let jobData = this._jobDataMap.get(job.key)
           if (jobData) {
             jobData = {
@@ -603,6 +553,11 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
 
           return job
         })
+
+        for (const key of [...this._jobDataMap.keys()]) {
+          if (!activeKeys.has(key)) this._jobDataMap.delete(key)
+        }
+        this.jobMaps.clear()
         this.jobList.value.forEach((job) => {
           this.jobMaps.set(job.key, {
             jobData: job,
@@ -610,47 +565,53 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
             state: {},
           })
         })
+        this.sourceState.value = this.jobList.value.length > 0 ? 'ready' : 'empty'
+        void this.queueJobsChanged(generation)
       },
-    )()
+    )(signal)
+    this.sourceCleanups.push(cleanup)
+    await this.jobRefreshQueue
   }
 
-  async _initPage() {
-    await useHookVueData(
-      '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
-      'pageVo',
-      this._page,
-    )()
-    await useHookVueData(
-      '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
-      'hasMore',
-      this._pageHasMore,
-    )()
+  private queueJobsChanged(generation: number): Promise<void> {
+    this.jobRefreshQueue = this.jobRefreshQueue
+      .catch(() => {})
+      .then(async () => {
+        if (generation !== this.sourceGeneration) return
+        await this.deliveryRuntime.handleJobsChanged()
+      })
+      .catch((error) => {
+        if (generation !== this.sourceGeneration) return
+        this.sourceState.value = 'error'
+        this.sourceError.value = error instanceof Error ? error.message : String(error)
+        throw error
+      })
+    return this.jobRefreshQueue
   }
 
-  async _initJobDetail() {
-    await useHookVueData(
-      '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
-      'jobDetail',
-      this._jobDetail,
-    )()
+  async _initPage(signal?: AbortSignal): Promise<void> {
+    this.sourceCleanups.push(
+      await useHookVueData(
+        '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
+        'pageVo',
+        this._page,
+      )(signal),
+    )
+    this.sourceCleanups.push(
+      await useHookVueData(
+        '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
+        'hasMore',
+        this._pageHasMore,
+      )(signal),
+    )
   }
 
-  async _initPageChange() {
-    let pc =
+  async _initPageChange(signal?: AbortSignal): Promise<void> {
+    const pageChange =
       location.href.includes('/web/geek/job-recommend') || location.href.includes('/web/geek/jobs')
-        ? await initSearch()
-        : await initChange()
-    if (!pc) {
-      throw new Error('pageChange is undefined')
-    }
-    this._pageChange = pc
-  }
-
-  async _initClickJobCardAction() {
-    this._clickJobCardAction = await useHookVueFn(
-      '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
-      'clickJobCardAction',
-    )()
+        ? await initSearch(signal)
+        : await initChange(signal)
+    this._pageChange = pageChange
   }
 }
 
@@ -693,33 +654,30 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
 //   }
 // }
 
-export default defineUnlistedScript(async () => {
-  // hookChatSocket()
+type BossHelperWindow = Window & {
+  __bossHelperBootstrapV4__?: Promise<void>
+}
 
-  const bossHelpCtx = await BossHelperCtx.new()
+export async function bootstrapBossHelper(): Promise<void> {
+  const scope = window as BossHelperWindow
+  if (scope.__bossHelperBootstrapV4__) return scope.__bossHelperBootstrapV4__
 
-  bossHelpCtx.rootVue.$router.afterHooks.push(
-    (to: {
-      name: string
-      meta: {
-        notLogin: boolean
-        wrapClassName: string
-        scrollBehavior: string
-        hideFooter: boolean
-        headerV2: boolean
-      }
-      path: string
-      hash: string
-      query: {
-        ka: string
-      }
-      params: {}
-      fullPath: string
-    }) => {
-      // hookChatSocket()
-      bossHelpCtx.onMount(to.path)
-    },
-  )
+  const bootstrap = (async () => {
+    const bossHelpCtx = await BossHelperCtx.new()
+    bossHelpCtx.initNetConf()
+    await run(bossHelpCtx)
+    void bossHelpCtx.observeRoutes()
+  })()
+  scope.__bossHelperBootstrapV4__ = bootstrap
 
-  await run(bossHelpCtx)
-})
+  try {
+    await bootstrap
+  } catch (error) {
+    if (scope.__bossHelperBootstrapV4__ === bootstrap) {
+      delete scope.__bossHelperBootstrapV4__
+    }
+    throw error
+  }
+}
+
+export default defineUnlistedScript(bootstrapBossHelper)

@@ -1,238 +1,261 @@
-<script lang="tsx" setup>
-import { reactive, ref } from 'vue'
+<script setup lang="ts">
+import { computed, ref } from 'vue'
 
-import JobCard from '@/components/JobCard.vue'
-import { TableColumn } from '@nuxt/ui'
-import { useHelper,Log } from '@/composables/useHelper'
-const helper = useHelper()
+import type { useHelper } from '@/composables/useHelper'
+import type { Log } from '@/composables/useHelper/type'
 
-// const { filterData, dialogData } = useLog()
+type LogFilter = 'all' | Log['state']
 
-const dialogData = reactive<{ show: boolean; data?: Log }>({ show: false })
+const query = ref('')
+const activeFilter = ref<LogFilter>('all')
+const selectedLog = ref<Log | null>(null)
+const clearConfirmationOpen = ref(false)
+const props = defineProps<{
+  helper: ReturnType<typeof useHelper>
+}>()
+const helper = props.helper
+const logsLocked = computed(() =>
+  ['confirming', 'countdown', 'delivering', 'reviewing'].includes(
+    helper.deliveryRuntime.phase.value,
+  ),
+)
 
-const aiFilterActiveNames = ref('response')
-const aiGreetActiveNames = ref('response')
-
-const columns: TableColumn<Log>[] = [
-  {
-    accessorKey: 'level',
-    header: '级别',
-    // width: 200,
-    cell: ({ row }) => (
-      <UButton
-        onClick={() => {
-          dialogData.show = true
-          dialogData.data = row.original
-        }}
-      >
-        {row.getValue('title')}
-      </UButton>
-    ),
-  },
-  {
-    accessorKey: 'state',
-    header: '内容',
-    // width: 150,
-    // align: 'center',
-    cell: ({ row }) => (
-      <UBadge color={row.getValue('state') ?? 'primary'}>{row.getValue('state_name')}</UBadge>
-    ),
-    // headerCellRenderer: (props: HeaderCellRendererParams<log>) => {
-    //   return (
-    //     <div class="flex items-center justify-center">
-    //       <span class="mr-2 text-xs">{props.column.title}</span>
-    //       <ElPopover trigger="click" {...{ width: 200 }}>
-    //         {{
-    //           default: () => (
-    //             <div class="filter-wrapper">
-    //               <ElCheckboxGroup v-model={filterStatus.value}>
-    //                 {stateNames.map((item) => (
-    //                   <ElCheckbox value={item[1]}>
-    //                     <ElTag type={item[0]}>{item[1]}</ElTag>
-    //                   </ElCheckbox>
-    //                 ))}
-    //               </ElCheckboxGroup>
-    //               <div class="el-table-v2__demo-filter">
-    //                 <ElButton
-    //                   text
-    //                   onClick={() => {
-    //                     filterStatus.value = stateNames
-    //                       .map((item) => item[1])
-    //                       .filter((status) => !filterStatus.value.includes(status))
-    //                   }}
-    //                 >
-    //                   反选
-    //                 </ElButton>
-    //               </div>
-    //             </div>
-    //           ),
-    //           reference: () => (
-    //             <ElIcon class="cursor-pointer">
-    //               <svg
-    //                 class="icon"
-    //                 viewBox="0 0 1024 1024"
-    //                 version="1.1"
-    //                 xmlns="http://www.w3.org/2000/svg"
-    //                 p-id="2612"
-    //                 width="200"
-    //                 height="200"
-    //               >
-    //                 <path
-    //                   d="M608.241895 960.010751c-17.717453 0-31.994625-14.277171-31.994625-31.994625l0-479.919368c0-7.912649 2.92424-15.653284 8.256677-21.501764l208.82513-234.455233L230.498908 192.139761l209.169158 234.627247c5.160423 5.84848 8.084663 13.417101 8.084663 21.32975l0 288.811692 50.916177 41.111372c13.761129 11.180917 15.825298 31.306568 4.816395 45.067697s-31.306568 15.825298-45.067697 4.816395L395.632454 776.815723c-7.568621-6.020494-11.868974-15.309256-11.868974-24.942046L383.763481 460.137746 135.203091 181.302873c-8.428691-9.460776-10.492861-22.877877-5.332437-34.402822 5.160423-11.524945 16.685369-18.921552 29.242399-18.921552l706.289938 0c12.729044 0 24.081975 7.396607 29.242399 19.093566 5.160423 11.524945 2.92424 25.11406-5.504452 34.402822L640.236519 460.30976l0 467.706367C640.236519 945.73358 625.959348 960.010751 608.241895 960.010751z"
-    //                   fill="#575B66"
-    //                   p-id="2613"
-    //                 ></path>
-    //               </svg>
-    //             </ElIcon>
-    //           ),
-    //         }}
-    //       </ElPopover>
-    //     </div>
-    //   )
-    // },
-  },
-  // {
-  //   accessorKey: 'message',
-  //   header: '信息',
-  //   // width: 360,
-  //   // minWidth: 360,
-  //   // align: 'left',
-  // },
+const filters: Array<{ value: LogFilter; label: string }> = [
+  { value: 'all', label: '全部' },
+  { value: 'success', label: '成功' },
+  { value: 'warning', label: '提醒' },
+  { value: 'danger', label: '失败' },
+  { value: 'info', label: '信息' },
 ]
 
-// TODO: 自动滚动底部
-// watchEffect(() => {
-//   tableRef.value?.scrollToRow(data.value.length - 1);
-// });
+const stateTokens: Record<Log['state'], 'pass' | 'review' | 'exclude' | 'info'> = {
+  success: 'pass',
+  warning: 'review',
+  danger: 'exclude',
+  info: 'info',
+}
+
+const filteredLogs = computed(() => {
+  const normalizedQuery = query.value.trim().toLocaleLowerCase('zh-CN')
+  return helper.logs.value.filter((log) => {
+    if (activeFilter.value !== 'all' && log.state !== activeFilter.value) return false
+    if (!normalizedQuery) return true
+    return [
+      log.title,
+      log.state_name,
+      log.message,
+      log.job?.brand.name,
+      log.job?.jobName,
+      log.data?.err,
+    ]
+      .filter((value): value is string => typeof value === 'string')
+      .some((value) => value.toLocaleLowerCase('zh-CN').includes(normalizedQuery))
+  })
+})
+
+const detailOpen = computed({
+  get: () => selectedLog.value != null,
+  set: (open: boolean) => {
+    if (!open) selectedLog.value = null
+  },
+})
+
+function clearLogs(): void {
+  if (logsLocked.value) return
+  helper.logs.clear()
+  clearConfirmationOpen.value = false
+  selectedLog.value = null
+}
 </script>
 
 <template>
-  <h1>维护当中...</h1>
-  <UTable ref="tableRef" :columns="columns" :data="helper.logs.value" :height="360" />
-  <UModal v-model:open="dialogData.show" title="日志详情">
-    <template #body>
-      <div class="log-detail">
-        <div class="log-detail-left">
-          <JobCard v-if="dialogData.data?.job" :job="dialogData.data.job" />
-        </div>
-        <div class="log-detail-right">
-          <UTabs class="demo-tabs">
-            <UTabsList>
-              <UTabsTrigger v-if="dialogData.data?.data?.aiFilteringQ" value="first"
-                >AI过滤</UTabsTrigger
-              >
-              <UTabsTrigger v-if="dialogData.data?.data?.aiGreetingQ" value="second"
-                >AI打招呼</UTabsTrigger
-              >
-              <UTabsTrigger v-if="dialogData.data?.data?.err" value="fourth">错误信息</UTabsTrigger>
-            </UTabsList>
-            <UTabsContent v-if="dialogData.data?.data?.aiFilteringQ" value="first">
-              <UAccordion v-model="aiFilterActiveNames" type="single" collapsible>
-                <UAccordionItem value="prompt" title="Prompt">
-                  <div class="ai-text">{{ dialogData.data.data.aiFilteringQ }}</div>
-                </UAccordionItem>
-                <UAccordionItem
-                  v-if="dialogData.data.data.aiFilteringR"
-                  value="thinking"
-                  title="思考过程"
-                >
-                  <div class="ai-text">{{ dialogData.data.data.aiFilteringR }}</div>
-                </UAccordionItem>
-                <UAccordionItem value="response" title="响应" class="active">
-                  <div class="ai-text">{{ dialogData.data.data.aiFilteringAtext }}</div>
-                </UAccordionItem>
-              </UAccordion>
-            </UTabsContent>
-            <UTabsContent v-if="dialogData.data?.data?.aiGreetingQ" value="second">
-              <UAccordion v-model="aiGreetActiveNames" type="single" collapsible>
-                <UAccordionItem value="prompt" title="Prompt">
-                  <div class="ai-text">{{ dialogData.data.data.aiGreetingQ }}</div>
-                </UAccordionItem>
-                <UAccordionItem
-                  v-if="dialogData.data.data.aiGreetingR"
-                  value="thinking"
-                  title="思考过程"
-                >
-                  <div class="ai-text">{{ dialogData.data.data.aiGreetingR }}</div>
-                </UAccordionItem>
-                <UAccordionItem value="response" title="响应" class="active">
-                  <div class="ai-text">{{ dialogData.data.data.aiGreetingA }}</div>
-                </UAccordionItem>
-              </UAccordion>
-            </UTabsContent>
-            <UTabsContent v-if="dialogData.data?.data?.err" value="fourth">
-              <div>{{ dialogData.data.data.err }}</div>
-              <div v-if="dialogData.data?.data?.message">{{ dialogData.data.data.message }}</div>
-            </UTabsContent>
-          </UTabs>
-        </div>
+  <div class="bh-stack">
+    <div class="bh-toolbar">
+      <div class="bh-control">
+        <label class="bh-control__label" for="boss-helper-log-search">搜索日志</label>
+        <input
+          id="boss-helper-log-search"
+          v-model="query"
+          data-testid="log-search"
+          type="search"
+          placeholder="岗位、公司、状态或消息"
+        />
       </div>
-    </template>
-    <template #footer>
-      <UButton @click="dialogData.show = false"> 关闭 </UButton>
-    </template>
-  </UModal>
+      <div class="bh-cluster">
+        <div class="bh-view-filter" role="group" aria-label="日志状态">
+          <button
+            v-for="filter in filters"
+            :key="filter.value"
+            class="bh-nav__item"
+            :data-active="activeFilter === filter.value"
+            :data-testid="`log-filter-${filter.value}`"
+            :aria-pressed="activeFilter === filter.value"
+            type="button"
+            @click="activeFilter = filter.value"
+          >
+            {{ filter.label }}
+          </button>
+        </div>
+        <button
+          class="bh-button"
+          data-testid="clear-logs"
+          data-variant="danger"
+          type="button"
+          :disabled="helper.logs.value.length === 0 || logsLocked"
+          :title="logsLocked ? '暂停任务后清空日志' : undefined"
+          @click="clearConfirmationOpen = true"
+        >
+          清空日志
+        </button>
+      </div>
+    </div>
+    <p v-if="logsLocked" class="bh-notice" data-state="review" role="status">
+      当前任务正在运行；暂停任务后可清空日志，查看与搜索不受影响。
+    </p>
+
+    <div v-if="helper.logs.value.length === 0" class="bh-empty">
+      <strong class="bh-empty__title">还没有运行日志</strong>
+      <p class="bh-muted">运行筛选或投递后，这里会记录岗位、结果和可读的失败原因。</p>
+    </div>
+    <div v-else-if="filteredLogs.length === 0" class="bh-empty">
+      <strong class="bh-empty__title">没有匹配的日志</strong>
+      <p class="bh-muted">清空搜索词或切换状态筛选查看其他记录。</p>
+    </div>
+    <table v-else class="bh-log-table">
+      <caption class="bh-sr-only">
+        当前任务日志
+      </caption>
+      <thead>
+        <tr>
+          <th scope="col">状态</th>
+          <th scope="col">岗位或事件</th>
+          <th scope="col">消息</th>
+          <th scope="col">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr
+          v-for="(log, index) in filteredLogs"
+          :key="`${log.title}:${index}`"
+          data-testid="log-row"
+        >
+          <td>
+            <span class="bh-status" :data-state="stateTokens[log.state]">
+              {{ log.state_name }}
+            </span>
+          </td>
+          <td>
+            <strong>{{ log.title }}</strong>
+            <p v-if="log.job?.brand.name" class="bh-muted">{{ log.job.brand.name }}</p>
+          </td>
+          <td>{{ log.message || '无附加消息' }}</td>
+          <td>
+            <button class="bh-button" type="button" @click="selectedLog = log">查看详情</button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <UModal v-model:open="detailOpen" title="日志详情">
+      <template #body>
+        <div v-if="selectedLog" class="bh-stack">
+          <div class="bh-rule-group bh-stack">
+            <div class="bh-cluster">
+              <span class="bh-status" :data-state="stateTokens[selectedLog.state]">
+                {{ selectedLog.state_name }}
+              </span>
+              <strong>{{ selectedLog.title }}</strong>
+            </div>
+            <p>{{ selectedLog.message || '无附加消息' }}</p>
+            <dl v-if="selectedLog.job" class="bh-rule-grid">
+              <div class="bh-fact">
+                <dt>公司</dt>
+                <dd>
+                  <strong>{{ selectedLog.job.brand.name }}</strong>
+                </dd>
+              </div>
+              <div class="bh-fact">
+                <dt>薪资</dt>
+                <dd>
+                  <strong>{{ selectedLog.job.salary }}</strong>
+                </dd>
+              </div>
+              <div class="bh-fact">
+                <dt>招聘者</dt>
+                <dd>
+                  <strong>{{ selectedLog.job.boss.name }}</strong>
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          <details v-if="selectedLog.data?.aiFilteringQ" class="bh-rule-group">
+            <summary>AI 筛选记录</summary>
+            <div class="bh-stack">
+              <p><strong>提示词</strong></p>
+              <p class="whitespace-pre-wrap">{{ selectedLog.data.aiFilteringQ }}</p>
+              <p v-if="selectedLog.data.aiFilteringR"><strong>推理记录</strong></p>
+              <p v-if="selectedLog.data.aiFilteringR" class="whitespace-pre-wrap">
+                {{ selectedLog.data.aiFilteringR }}
+              </p>
+              <p><strong>响应</strong></p>
+              <p class="whitespace-pre-wrap">{{ selectedLog.data.aiFilteringAtext }}</p>
+            </div>
+          </details>
+
+          <details v-if="selectedLog.data?.aiGreetingQ" class="bh-rule-group">
+            <summary>AI 招呼语记录</summary>
+            <div class="bh-stack">
+              <p><strong>提示词</strong></p>
+              <p class="whitespace-pre-wrap">{{ selectedLog.data.aiGreetingQ }}</p>
+              <p v-if="selectedLog.data.aiGreetingR"><strong>推理记录</strong></p>
+              <p v-if="selectedLog.data.aiGreetingR" class="whitespace-pre-wrap">
+                {{ selectedLog.data.aiGreetingR }}
+              </p>
+              <p><strong>响应</strong></p>
+              <p class="whitespace-pre-wrap">{{ selectedLog.data.aiGreetingA }}</p>
+            </div>
+          </details>
+
+          <div v-if="selectedLog.data?.err" class="bh-confirmation" role="alert">
+            <strong class="bh-confirmation__title">错误信息</strong>
+            <p class="whitespace-pre-wrap">{{ selectedLog.data.err }}</p>
+            <p v-if="selectedLog.data.message">{{ selectedLog.data.message }}</p>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <div class="bh-row-actions">
+          <button class="bh-button" type="button" @click="selectedLog = null">关闭详情</button>
+        </div>
+      </template>
+    </UModal>
+
+    <UModal v-model:open="clearConfirmationOpen" title="确认清空日志">
+      <template #body>
+        <div class="bh-confirmation">
+          <strong class="bh-confirmation__title">
+            清空当前任务的 {{ helper.logs.value.length }} 条日志
+          </strong>
+          <p>该操作不影响设置、统计、筛选快照或去重记录。</p>
+        </div>
+      </template>
+      <template #footer>
+        <div class="bh-row-actions">
+          <button class="bh-button" type="button" @click="clearConfirmationOpen = false">
+            取消
+          </button>
+          <button
+            class="bh-button"
+            data-testid="confirm-clear-logs"
+            data-variant="danger"
+            type="button"
+            @click="clearLogs"
+          >
+            清空日志
+          </button>
+        </div>
+      </template>
+    </UModal>
+  </div>
 </template>
-
-<style lang="scss">
-.ehp-table-v2__row-depth-0 {
-  height: 50px;
-}
-
-.ehp-table-v2__cell-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.log-detail {
-  display: flex;
-  gap: 20px;
-  min-height: 500px;
-
-  &-left {
-    flex: 0 0 350px;
-  }
-
-  &-right {
-    flex: 1;
-    overflow-y: auto;
-  }
-}
-
-.log-section {
-  padding: 16px;
-  background: #f5f7fa;
-  border-radius: 8px;
-  margin-bottom: 16px;
-
-  h4 {
-    margin: 0 0 12px;
-    color: #606266;
-  }
-}
-
-.ai-qa {
-  .ai-q {
-    color: #606266;
-    margin-bottom: 8px;
-  }
-  .ai-a {
-    color: #303133;
-    white-space: pre-wrap;
-  }
-}
-
-.ai-text {
-  white-space: pre-wrap;
-  user-select: text;
-  padding: 8px;
-  line-height: 1.5;
-}
-
-.ehp-collapse-item.active {
-  .ehp-collapse-item__header {
-    border-bottom-color: transparent;
-  }
-}
-</style>

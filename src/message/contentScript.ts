@@ -31,7 +31,7 @@ export class ContentCounter implements BackgroundCounter {
   async callRouterHooks(path: string) {
     for (const hook of this.routerHooks) {
       try {
-        void hook(path)
+        hook(path)
       } catch (e) {
         console.error('调用路由hook失败', e)
       }
@@ -75,6 +75,17 @@ export class ContentCounter implements BackgroundCounter {
   async storageRm(key: string) {
     await storage.removeItem(genKey(key))
     return true
+  }
+
+  async storageKeys() {
+    const [localItems, syncItems] = await Promise.all([
+      browser.storage.local.get(),
+      browser.storage.sync.get(),
+    ])
+    return [
+      ...Object.keys(localItems).map((key) => `local:${key}`),
+      ...Object.keys(syncItems).map((key) => `sync:${key}`),
+    ]
   }
 
   async contentScriptTest(type: 'success' | 'error') {

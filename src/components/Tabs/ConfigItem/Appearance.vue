@@ -1,131 +1,46 @@
 <script lang="ts" setup>
-import { useFavicon, useStorageAsync, useTitle } from '@vueuse/core'
-import { watch, watchEffect } from 'vue'
+import { computed } from 'vue'
 
-import Alert from '@/components/Alert.vue'
-import { useConf, appearanceConf } from '@/composables/conf'
-import { useStatistics } from '@/composables/useStatistics'
+import type { SettingsV2 } from '@/domain/settings'
 
-const title = useTitle(undefined, { observe: true })
-const { todayData } = useStatistics()
-const { formData } = useConf()
-
-watch(
-  () => appearanceConf.value.changeIcon,
-  (v) => {
-    if (!v) {
-      return
-    }
-    const icon = useFavicon()
-    icon.value = 'https://onlinecalculator.cc/public/favicon.svg'
-  },
-)
-
-watch(
-  () => appearanceConf.value.hideHeader,
-  (val) => {
-    const h = document.getElementById('header')
-    if (!h) return
-    h.style.display = val ? 'none' : ''
-  },
-)
-
-let dynamicTitle: ReturnType<typeof watchEffect> | null = null
-
-watch(
-  () => appearanceConf.value.dynamicTitle,
-  (val) => {
-    if (!val) {
-      dynamicTitle?.stop()
-    } else {
-      dynamicTitle = watchEffect(() => {
-        title.value = `${todayData.success}/${formData.deliveryLimit.value} - 在线计算器`
-      })
-    }
-  },
-)
-
-let ticking = false
-
-watch(
-  () => appearanceConf.value.blurCard,
-  (val) => {
-    const host = document.querySelector('boss-helper-job')?.shadowRoot?.host
-    if (!host) return
-    const card = host.querySelector<HTMLDivElement>('.boss-helper-card')
-    const blur = card?.querySelector<HTMLDivElement>('.card-grid-overlay')
-    if (!blur || !card) return
-    if (!val) {
-      blur.style.display = 'none'
-      card.onmousemove = null
-      card.onmouseleave = null
-    } else {
-      blur.style.display = 'unset'
-      card.onmousemove = (e) => {
-        if (!ticking) {
-          window.requestAnimationFrame(() => {
-            const rect = card.getBoundingClientRect()
-            card.style.setProperty('--x', `${e.clientX - rect.left}px`)
-            card.style.setProperty('--y', `${e.clientY - rect.top}px`)
-            card.style.setProperty('--r', '120px')
-            ticking = false
-          })
-          ticking = true
-        }
-        card.onmouseleave = () => {
-          card.style.setProperty('--r', '0px')
-        }
-      }
-    }
-  },
-)
-
-watch(
-  () => appearanceConf.value.listSink,
-  (val) => {
-    const h = document.getElementById('boss-helper-job-warp')
-    if (!h) return
-    h.style.marginBottom = val ? '300px' : 'unset'
-  },
-)
+const props = defineProps<{
+  appearance: SettingsV2['appearance']
+}>()
+const appearance = computed(() => props.appearance)
 </script>
 
 <template>
-  <div class="flex flex-col gap-2" data-help="外观配置, 自行体会">
-    <div class="flex flex-row flex-wrap gap-4">
-      <Alert
-        id="appearance-alert-1"
-        style="margin-bottom: 10px"
-        type="success"
-        description="此处提供一些便捷的外观调整功能。目前出于开发阶段, 暂无帮助文档，自行探索. 自动保存"
-      />
-      <UCheckbox v-model="appearanceConf.hideHeader" label="隐藏头" />
-      <UCheckbox v-model="appearanceConf.changeIcon" label="更换图标" />
-      <UCheckbox v-model="appearanceConf.dynamicTitle" label="动态标题" />
-      <UCheckbox v-model="appearanceConf.blurCard" label="模糊卡片" />
-      <UCheckbox v-model="appearanceConf.listSink" label="列表下沉" />
-      <UCheckbox v-model="appearanceConf.leftChat" label="左侧聊天" />
-      <UCheckbox v-model="appearanceConf.defaultShowChatBox" label="默认显示聊天框" />
-    </div>
-    <UFormField label="内容偏移">
-      <UInputNumber
-        v-model="appearanceConf.contentOffset"
-        :step="0.5"
-        :min="0"
-        :max="30"
-        size="sm"
-        class="w-3/5"
-      />
-    </UFormField>
-    <UFormField label="聊天框宽度">
-      <UInputNumber
-        v-model="appearanceConf.chatBoxWidth"
-        :step="10"
-        :min="200"
-        :max="1500"
-        size="sm"
-        class="w-3/5"
-      />
-    </UFormField>
+  <div class="bh-stack">
+    <section class="bh-rule-group bh-stack" aria-labelledby="appearance-privacy-title">
+      <div>
+        <h3 id="appearance-privacy-title" class="bh-section__title">隐私伪装</h3>
+        <p class="bh-section__description">在共享屏幕或临时离席时降低求职信息的可见度。</p>
+      </div>
+      <div class="bh-rule-grid">
+        <USwitch v-model="appearance.changeIcon" label="使用计算器网站图标" />
+        <USwitch v-model="appearance.dynamicTitle" label="使用计算器样式页面标题" />
+        <USwitch v-model="appearance.blurCard" label="模糊岗位列表，悬停或聚焦时显示" />
+      </div>
+    </section>
+
+    <section class="bh-rule-group bh-stack" aria-labelledby="appearance-record-title">
+      <div>
+        <h3 id="appearance-record-title" class="bh-section__title">AI 记录面板</h3>
+        <p class="bh-section__description">控制只读记录面板的位置、默认状态和宽度。</p>
+      </div>
+      <div class="bh-rule-grid">
+        <USwitch v-model="appearance.leftChat" label="从左侧打开 AI 记录" />
+        <USwitch v-model="appearance.defaultShowChatBox" label="启动时显示 AI 记录" />
+        <UFormField label="AI 记录宽度（像素）">
+          <UInputNumber
+            v-model="appearance.chatBoxWidth"
+            :step="10"
+            :min="200"
+            :max="1500"
+            class="w-full"
+          />
+        </UFormField>
+      </div>
+    </section>
   </div>
 </template>

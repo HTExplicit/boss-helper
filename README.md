@@ -1,102 +1,88 @@
+# BossHelper
+
+BossHelper 是运行在 BOSS 直聘网页中的求职辅助浏览器扩展。当前版本为 **0.7.0**，使用 WXT、Vue 3、Nuxt UI 4 和 Tailwind CSS 4 构建。
+
 > [!CAUTION]
-> 本项目仅供学习交流，禁止用于商业用途
->
-> 使用该脚本有一定风险(如黑号,封号,权重降低等)，本项目不承担任何责任
+> 自动筛选和投递可能触发平台限制。请先检查筛选结果与投递上限，并自行控制使用频率。
 
-| Chrome                                                                                                                                                                                             | Crx搜搜                                                                                                                                           | Edge                                                                                                                                                                                                                                                                                                                           | FireFox                                                                                                                                   | Github                                                                                                                                |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| [![Chrome Web Store](https://img.shields.io/chrome-web-store/v/ogkmgjbagackkdlcibcailacnncgonbn?label=Chrome插件商店)](https://chrome.google.com/webstore/detail/ogkmgjbagackkdlcibcailacnncgonbn) | [![Crx 搜搜](https://img.shields.io/badge/Crx搜索-v%3F.%3F.%3F-EF7C3D)](https://www.crxsoso.com/webstore/detail/ogkmgjbagackkdlcibcailacnncgonbn) | [![Edge Web Store](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmicrosoftedge.microsoft.com%2Faddons%2Fgetproductdetailsbycrxid%2Fjcllnbjfeamhihjpfjlclhdnjmggbgal&query=version&prefix=v&label=Edge插件商店&color=EF7C3D)](https://microsoftedge.microsoft.com/addons/detail/jcllnbjfeamhihjpfjlclhdnjmggbgal) | [![Firefox](https://img.shields.io/amo/v/boss-helper?label=Mozilla插件商店)](https://addons.mozilla.org/zh-TW/firefox/addon/boss-helper/) | [![GitHub Release](https://img.shields.io/github/v/release/Ocyss/boss-helper)](https://github.com/Ocyss/boss-helper/releases/latest/) |
+> [!IMPORTANT]
+> 当前维护仓库为 <https://github.com/HTExplicit/boss-helper>，项目基于 [Ocyss/boss-helper](https://github.com/Ocyss/boss-helper) 持续开发并保留 MIT 许可与上游署名。
 
-> **国内**: 如果无法访问 `Chrome插件商店` , 请使用 `Crx搜搜` 或 `Edge插件商店` 安装
+## 0.7.0 工作流
 
-## 项目介绍
+页面默认只显示悬浮入口；手动打开后进入独立全屏工作台，最小化时完整恢复 BOSS 页面滚动。主流程一次只展示一个任务步骤：
 
-Boss直聘助手, 皆在减少投递简历的麻烦, 和提高投递简历的效率, 技术栈使用WXT + Vue3 + NuxtUI@4 + TailwindCSS@4, 开源在 Github 欢迎前来Pr
+1. **设置目标**：先配置岗位方向和期望起薪，再按需添加公司、招聘者、详情、地图或 AI 硬条件。
+2. **检查名单**：默认只显示真正会投递的岗位，支持处理待复核项以及逐项或批量剔除。
+3. **确认投递**：从已检查名单直接打开确认面板，之后查看倒计时、队列、配额、暂停、继续和终止状态。
+4. **运行记录**：集中查看投递日志和统计。
+5. **设置**：管理投递、招呼语、AI 模型、隐私与界面以及数据。
 
-> 本项目处于积极维护状态, 一直很忙所以拖了比较久才开源，抱歉了~
+岗位来源仍使用 BOSS 原生筛选结果，但扩展不会搬移或删除原页面节点。筛选规则先保存在本地草稿；取消修改不影响现有快照，点击“应用条件并筛选”才会一次更新 revision、持久化并启动筛选。配置、所引用的 AI 模型或岗位变化会让旧结果失效。右侧 **AI 记录** 面板只读展示无记录、处理中、完成和失败状态，不提供会误导为可发送消息的输入框。
 
-## 相关链接
+只有启用了岗位详情类高级规则时才会读取详情；读取通过后台单通道请求完成，不点击岗位卡片、不切换 BOSS 路由，并保持至少 2.5 秒的请求间隔。遇到频率限制或安全验证会立即停止剩余筛选，不自动重试。
 
-唯一交流群:
-微信麻烦, 飞书人数限制, 所以只开tg一个~
+统一岗位方向规则要求岗位标题至少命中一个目标词；排除词默认同时检查岗位标题、技能标签和完整岗位详情，任意命中即排除。原有岗位名、技能和详情关键词仍作为可选的精细硬条件保留，不会因升级丢失已有 V2 设置。
 
-<img alt="交流群" src="./docs/img/tg.png" height="200" />
+薪资只设置一个“期望起薪”，界面按“元/月”输入并换算为月薪 K。只要岗位**最高薪资**达到该期望就通过：设置 `20000` 时，`15-25K`、`20-25K` 和 `30-40K` 合格，`10-19K` 排除。相等边界视为匹配；面议、无法可靠换算，或最高值无法确认且已知最低值仍未达到期望的格式进入待复核。
 
-Github开源地址: <https://github.com/ocyss/boss-helper>
+筛选结果有四种状态：
 
-飞书反馈问卷(匿名): <https://gai06vrtbc0.feishu.cn/share/base/form/shrcnmEq2fxH9hM44hqEnoeaj8g>
+| 状态            | 含义                                        | 是否自动投递         |
+| --------------- | ------------------------------------------- | -------------------- |
+| 合格 `pass`     | 所有启用规则均明确通过                      | 默认加入队列，可剔除 |
+| 排除 `exclude`  | 至少一项硬条件明确不满足                    | 否                   |
+| 待复核 `review` | 字段缺失、无法解析或单岗位详情/地图/AI 失败 | 否，必须人工决定     |
+| 错误 `error`    | 启用规则配置不完整                          | 否，并阻止本次筛选   |
 
-> 每个提交都会给我发通知，我看见就会评论的形式回复 一般 1-2天
+默认排除已沟通岗位和历史投递过的 HR。明确合格岗位默认全选进入首批投递队列，确认前可逐项或批量剔除；首次确认后，后续分页继续按相同硬条件自动筛选。人工放行、人工排除和队列剔除只对当前筛选批次有效；页面刷新会保留决定，重新筛选以及规则或岗位变化会使其失效。
 
-飞书问卷结果: <https://gai06vrtbc0.feishu.cn/share/base/view/shrcnrg8D0cbLQc89d7Jj7AZgMc>
+## 安装
 
-greasyfork地址(0.2旧版本): <https://greasyfork.org/zh-CN/scripts/491340>
+- [Chrome 应用商店](https://chromewebstore.google.com/detail/ogkmgjbagackkdlcibcailacnncgonbn)
+- [Edge 加载项](https://microsoftedge.microsoft.com/addons/detail/jcllnbjfeamhihjpfjlclhdnjmggbgal)
+- [Firefox 附加组件](https://addons.mozilla.org/zh-CN/firefox/addon/boss-helper/)
+- [GitHub Releases](https://github.com/HTExplicit/boss-helper/releases/latest)
 
-## 项目预览
+本地构建后的规范分发目录为：
 
-[![卡片状态](docs/img/shot_2024-04-14_23-08-03.png)](docs/img/shot_2024-04-14_23-08-03.png)
-[![账户配置](docs/img/shot_2024-04-14_23-09-05.png)](docs/img/shot_2024-04-14_23-09-05.png)
-[![统计界面](docs/img/shot_2024-04-02_22-25-25.png)](docs/img/shot_2024-04-02_22-25-25.png)
-[![配置界面](docs/img/shot_2024-04-02_22-26-54.png)](docs/img/shot_2024-04-02_22-26-54.png)
-[![日志界面](docs/img/shot_2024-04-02_22-32-25.png)](docs/img/shot_2024-04-02_22-32-25.png)
+```text
+dist/BossHelper-v0.7.0/
+├── Chrome/
+├── Edge/
+└── Firefox/
+```
 
-## TODO
+## 快速开发
 
-- [x] 优化UI去除广告
-- [x] 批量投递简历
-- 高级筛选
-  - [x] 薪资,公司名,工作名,人数,内容简单筛选
-  - 公司地址相关
-    > 使用高德api，需要自行申请，或者使用关键字筛选, 暂时只有驾车和步行
-    - [x] 驾车/步行距离
-    - [x] 驾车/步行时间
-  - [ ] 公司风险评控
-  - [x] AI筛选
-- 自动打招呼
-  - [x] 模板语言
-  - [x] 支持chatGPT
-- AI赋能
-  - [ ] 自动回复聊天
-  - [x] 多模型管理
-- 额外功能(有时间会写)
-  - [x] 自适应UI适配手机
-  - [ ] 黑名单
-  - [x] 多账号管理 (废弃, 改为多配置切换)
-  - [ ] 聊天阻止发送已读
-  - [ ] boss消息弹窗
+```powershell
+bun install
+bun run dev
+```
 
-## 参与贡献
+提交前的主要检查：
 
-1. Fork 本仓库并克隆到本地。
-2. 在新分支上进行您的更改：`git checkout -b 您的分支名称`
-3. 提交更改：`git commit -am '描述您的更改'`
-4. 推送更改到您的 Fork：`git push origin 您的分支名称`
-5. 提交 Pull 请求。
+```powershell
+bun run test
+bun run check
+bun run fmt:check
+bun run lint
+bun run build
+```
 
-## 鸣谢
+完整说明见 [开发与发布](docs/DEVELOPMENT.md)。
 
-- <https://github.com/yangfeng20/boss_batch_push>
-- <https://github.com/lisonge/vite-plugin-monkey>
-- <https://github.com/chatanywhere/GPT_API_free>
+## 项目文档
 
-- <https://uiverse.io/>
-- <https://www.runoob.com/manual/mqtt/protocol/MQTT-3.1.1-CN.pdf>
+- [新对话项目入口](AGENTS.md)
+- [运行架构](docs/ARCHITECTURE.md)
+- [开发、验证与发布](docs/DEVELOPMENT.md)
+- [隐私政策](PRIVACY.md)
 
-## 类似项目
+## 反馈与贡献
 
-- <https://github.com/Frrrrrrrrank/auto_job__find__chatgpt__rpa>
-- <https://github.com/noBaldAaa/find-job>
+- 问题反馈：<https://github.com/HTExplicit/boss-helper/issues>
+- 上游仓库：<https://github.com/Ocyss/boss-helper>
+- 许可协议：[MIT](LICENSE)
 
-## 最后
-
-嗯...
-
-## Star 趋势
-
-<a href="https://star-history.com/#ocyss/boss-helper&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ocyss/boss-helper&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ocyss/boss-helper&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ocyss/boss-helper&type=Date" />
- </picture>
-</a>
+贡献前请创建独立分支，保持变更范围集中，并明确区分自动化验证与未执行的已登录真人页面验收。

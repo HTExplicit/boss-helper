@@ -1,115 +1,69 @@
-<script lang="ts" setup>
-import { useElementBounding, useWindowSize } from '@vueuse/core'
-import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
+<script setup lang="ts">
+import { computed, nextTick, ref } from 'vue'
 
-import elmGetter from '@/utils/elmGetter'
+import type { SourceState } from '@/composables/useDeliveryRuntime'
+import { useTaskWorkspaceController } from '@/features/task/useTaskWorkspace'
 
-const CONTAINER_ID = 'boss-helper-external-wrapper'
-const placeholder = ref<HTMLElement | null>(null)
-const externalWrapper = ref<HTMLElement | null>(null)
+const helper = useTaskWorkspaceController().helper
+const locateError = ref<string | null>(null)
+const sourceLabels: Record<SourceState, string> = {
+  unsupported: '当前页面不提供岗位列表',
+  loading: '正在连接岗位来源',
+  ready: '岗位来源已连接',
+  empty: '当前岗位列表为空',
+  error: '岗位来源连接失败',
+}
+const sourceLabel = computed(() => sourceLabels[helper.sourceState.value])
+const sourceDetail = computed(() => {
+  if (helper.sourceError.value) return helper.sourceError.value
+  if (location.pathname.includes('/web/geek/job-recommend')) return '推荐岗位'
+  if (location.pathname.includes('/web/geek/jobs')) return '搜索岗位'
+  return '请先进入 BOSS 推荐或搜索岗位页面'
+})
 
-const { x, y, width, height } = useElementBounding(placeholder)
-const { width: windowWidth } = useWindowSize()
+const selectors = [
+  '.job-recommend-search',
+  '.page-jobs-main .expect-and-search',
+  '.page-jobs-main .filter-condition',
+  '.job-search-wrapper .job-search-box',
+  '.job-search-wrapper .search-condition-wrapper',
+]
 
-watch([x, y, width, windowWidth], () => {
-  if (!externalWrapper.value) return
-  if (height.value === 0 && y.value === 0) {
-    externalWrapper.value.style.display = 'none'
+async function locateNativeSearch(): Promise<void> {
+  locateError.value = null
+  helper.closeWorkspace()
+  await nextTick()
+  const target = selectors
+    .map((selector) => document.querySelector<HTMLElement>(selector))
+    .find((element) => element != null)
+  if (!target) {
+    locateError.value = '当前页面没有找到 BOSS 原生筛选区'
+    helper.openWorkspace()
     return
   }
-  Object.assign(externalWrapper.value.style, {
-    display: 'flex',
-    position: 'fixed',
-    zIndex: '100',
-    left: `${x.value}px`,
-    top: `${y.value}px`,
-    width: `${width.value}px`,
-    pointerEvents: 'auto',
-  })
-})
-
-const { height: externalHeight } = useElementBounding(externalWrapper)
-const internalHeight = ref(0)
-watch(externalHeight, (newVal) => {
-  internalHeight.value = newVal
-})
-
-async function initExternalContainer() {
-  let wrapper = document.getElementById(CONTAINER_ID)
-  if (!wrapper) {
-    wrapper = document.createElement('div')
-    wrapper.id = CONTAINER_ID
-    wrapper.style.cssText = `
-    flex-direction: column;
-    gap: 10px;
-    `
-    document.body.appendChild(wrapper)
-  }
-  externalWrapper.value = wrapper
-  return wrapper
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+  target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' })
+  target.querySelector<HTMLElement>('input, button, [tabindex]')?.focus({ preventScroll: true })
 }
-
-async function collectTargets() {
-  let targets: HTMLElement[] = []
-  const url = location.href
-  const excludeNot = `:not(#${CONTAINER_ID} *)`
-
-  if (url.includes('/web/geek/job-recommend')) {
-    const el = await elmGetter.get<HTMLElement>(`.job-recommend-search${excludeNot}`)
-    if (el) targets = [el]
-  } else if (url.includes('/web/geek/jobs')) {
-    const [search, condition] = await elmGetter.get<HTMLElement>([
-      `.page-jobs-main .expect-and-search${excludeNot}`,
-      `.page-jobs-main .filter-condition${excludeNot}`,
-    ])
-    if (search && condition) targets = [search, condition]
-  } else {
-    const [search, condition] = await elmGetter.get<HTMLElement>([
-      `.job-search-wrapper .job-search-box${excludeNot}`,
-      `.job-search-wrapper .search-condition-wrapper${excludeNot}`,
-    ])
-    if (search && condition) targets = [search, condition]
-  }
-  return targets
-}
-
-onMounted(async () => {
-  const wrapper = await initExternalContainer()
-  const targets = await collectTargets()
-
-  if (targets.length) {
-    wrapper.innerHTML = ''
-    targets.forEach((el) => {
-      el.style.setProperty('margin', '0', 'important')
-      el.style.setProperty('width', '100%', 'important')
-      wrapper.appendChild(el)
-    })
-  }
-
-  wrapper.style.display = 'flex'
-
-  nextTick(() => {
-    window.dispatchEvent(new Event('resize'))
-  })
-})
-
-onUnmounted(() => {
-  if (externalWrapper.value) {
-    externalWrapper.value.style.display = 'none'
-  }
-})
 </script>
 
 <template>
-  <Alert
-    id="tabs-filter"
-    description="此处为Boss原生筛选条件, 如果不生效跟插件无关, 也无法进行功能优化, 遇到样式错误才可反馈"
-    color="warning"
-    show-icon
-  />
-  <div
-    ref="placeholder"
-    class="w-full invisible pointer-events-none"
-    :style="{ height: `${internalHeight}px` }"
-  />
+  <div class="bh-source-summary">
+    <div>
+      <strong>{{ sourceLabel }}</strong>
+      <span>{{ sourceDetail }}</span>
+    </div>
+    <span class="bh-number">{{ helper.jobList.value.length }} 个岗位</span>
+    <button
+      v-if="helper.sourceState.value === 'ready' || helper.sourceState.value === 'empty'"
+      class="bh-button"
+      type="button"
+      data-testid="locate-native-search"
+      @click="locateNativeSearch"
+    >
+      <UIcon name="i-lucide-locate-fixed" aria-hidden="true" />
+      定位 BOSS 筛选
+    </button>
+    <p v-if="locateError" class="bh-control__error" role="status">{{ locateError }}</p>
+  </div>
 </template>

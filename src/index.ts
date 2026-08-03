@@ -1,63 +1,82 @@
 import ui from '@nuxt/ui/vue-plugin'
-import { createApp } from 'vue'
+import { createApp, type App as VueApp } from 'vue'
 
 import App from './App.vue'
-import AppMenu from './AppMenu.vue'
 import { HelperContext, HelperKey } from './composables/useHelper'
 
 import AppStyle from '@/assets/main.css?inline'
 
-export async function run<C extends HelperContext<C, T, S>, T, S>(ctx: HelperContext<C, T, S>) {
-  function _connectedCallback(root: HTMLElement, App: any) {
-    const shadow = root.attachShadow({ mode: 'open' })
-    const style = document.createElement('style')
-    style.innerText = AppStyle
-    shadow.appendChild(style)
+const WORKSPACE_TAG = 'boss-helper-workspace'
 
-    const container = document.createElement('div')
-    container.id = 'app-root'
-    shadow.appendChild(container)
+interface WorkspaceElement extends HTMLElement {
+  initializeSource(): Promise<void>
+}
 
-    const app = createApp(App)
-    app.use(ui)
-    app.provide(HelperKey, ctx as never)
-    app.mount(container)
+function waitForBody(): Promise<HTMLElement> {
+  if (document.body) return Promise.resolve(document.body)
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (!document.body) return
+      observer.disconnect()
+      resolve(document.body)
+    })
+    observer.observe(document.documentElement, { childList: true })
+  })
+}
 
-    ;(root as any)._vueApp = app
+export async function run<C extends HelperContext<C, T, S>, T, S>(
+  ctx: HelperContext<C, T, S>,
+): Promise<void> {
+  if (!customElements.get(WORKSPACE_TAG)) {
+    customElements.define(
+      WORKSPACE_TAG,
+      class extends HTMLElement implements WorkspaceElement {
+        private vueApp: VueApp | null = null
+        private container: HTMLElement | null = null
+        private sourceInitialization: Promise<void> | null = null
+
+        connectedCallback(): void {
+          if (this.vueApp) return
+          const shadow = this.shadowRoot ?? this.attachShadow({ mode: 'open' })
+          if (!this.container) {
+            const style = document.createElement('style')
+            style.textContent = AppStyle
+            shadow.appendChild(style)
+
+            this.container = document.createElement('div')
+            this.container.id = 'app-root'
+            shadow.appendChild(this.container)
+          }
+
+          const app = createApp(App)
+          app.use(ui)
+          app.provide(HelperKey, ctx as never)
+          app.mount(this.container)
+          this.vueApp = app
+        }
+
+        disconnectedCallback(): void {
+          this.vueApp?.unmount()
+          this.vueApp = null
+        }
+
+        initializeSource(): Promise<void> {
+          this.sourceInitialization ??= ctx.onMount()
+          return this.sourceInitialization
+        }
+      },
+    )
   }
 
-  customElements.define(
-    'boss-helper-job',
-    class extends HTMLElement {
-      connectedCallback() {
-        _connectedCallback(this, App)
-      }
-      disconnectedCallback() {
-        // 完美卸载的关键：清理 Vue 实例
-        const app = (this as any)._vueApp
-        if (app) {
-          app.unmount()
-          ;(this as any)._vueApp = null
-        }
-      }
-    },
-  )
-
-  customElements.define(
-    'boss-helper-menu',
-    class extends HTMLElement {
-      connectedCallback() {
-        _connectedCallback(this, AppMenu)
-      }
-      disconnectedCallback() {
-        // 完美卸载的关键：清理 Vue 实例
-        const app = (this as any)._vueApp
-        if (app) {
-          app.unmount()
-          ;(this as any)._vueApp = null
-        }
-      }
-    },
-  )
-  await ctx.onMount()
+  const body = await waitForBody()
+  let workspace = document.querySelector<WorkspaceElement>(WORKSPACE_TAG)
+  if (!workspace) {
+    workspace = document.createElement(WORKSPACE_TAG) as WorkspaceElement
+    body.appendChild(workspace)
+  }
+  if (typeof workspace.initializeSource === 'function') {
+    await workspace.initializeSource()
+  } else {
+    await ctx.onMount()
+  }
 }
