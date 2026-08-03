@@ -63,6 +63,17 @@ describe('keyword task handlers', () => {
       reason: '工作内容含有排除关键词 [[Go]]',
     })
   })
+
+  test('job content exclusion fails closed when details have no content', async () => {
+    const context = createContext('jobContent', ['销售'])
+    const handler = await new TaskRegistry().jobContent().task(context)
+
+    expect(await handler(context, { jobData: { jobDescription: undefined } })).toEqual({
+      isSkip: true,
+      reason: '工作内容为空，无法可靠筛选',
+      status: 'warn',
+    })
+  })
 })
 
 describe('delivery dedupe identities', () => {

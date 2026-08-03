@@ -6,6 +6,7 @@ import {
   LimitError,
   PublishError,
   RateLimitError,
+  UnknownDeliveryResultError,
 } from '@/composables/useApplying/deliverError'
 import { calculateFileMD5 } from '@/utils/file'
 import { logger } from '@/utils/logger'
@@ -44,23 +45,18 @@ export async function getJobDetail(params: { securityId: string; lid: string }):
 }
 
 export async function sendPublishReq(
-  data: { securityId: string; encryptJobId: string },
-  errorMsg?: string,
-  retries = 3,
+  data: { securityId: string; encryptJobId: string; lid: string },
   _params = {},
 ) {
-  if (retries === 0) {
-    throw new PublishError(errorMsg ?? '重试多次失败')
-  }
   const url = new URL('https://www.zhipin.com/wapi/zpgeek/friend/add.json')
   Object.entries({
     securityId: data.securityId,
     jobId: data.encryptJobId,
-    ..._params,
+    lid: data.lid,
   }).forEach(([key, value]) => url.searchParams.append(key, String(value)))
 
-  const token = window?.Cookie.get('bst')
-  if (!token) {
+  const headers = createBossRequestHeaders()
+  if (!headers.zp_token) {
     toast.add({
       title: '没有获取到token,请刷新重试',
       color: 'error',
@@ -69,8 +65,13 @@ export async function sendPublishReq(
   }
   try {
     const res = await fetch(url, {
+      body: new URLSearchParams(_params),
+      credentials: 'same-origin',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
       method: 'POST',
-      headers: { Zp_token: token },
     }).then((r) => r.json())
 
     res.code !== 0 && logger.error(`投递失败`, res)
@@ -86,11 +87,12 @@ export async function sendPublishReq(
           url.searchParams.set('ba', res.zpData.bizData.chatRemindDialog.ba)
           url.searchParams.set('action', 'addf-limit-popup-c')
           await fetch(url, {
+            credentials: 'same-origin',
+            headers,
             method: 'POST',
-            headers: { Zp_token: token },
           })
 
-          return sendPublishReq(data, undefined, retries, { cid: 1 })
+          return sendPublishReq(data, { cid: 1 })
         } catch (e) {
           logger.error('尝试确认投递限制失败', e)
           throw new PublishError(`投递限制确认失败]${content}`)
@@ -110,12 +112,15 @@ export async function sendPublishReq(
     if (e instanceof BossHelperError) {
       throw e
     }
-    return sendPublishReq(data, e?.message as string, retries - 1)
+    throw new UnknownDeliveryResultError(
+      `投递响应未确认，不会自动重试: ${e instanceof Error ? e.message : String(e)}`,
+      { cause: e },
+    )
   }
 }
 
 export async function getBossData(
-  job: { encryptUserId: string; securityId: string },
+  job: { encryptBossId: string; securityId: string },
   errorMsg?: string,
   retries = 3,
 ): Promise<BossZpBossData> {
@@ -124,8 +129,8 @@ export async function getBossData(
   }
   const url = 'https://www.zhipin.com/wapi/zpchat/geek/getBossData'
   // userInfo.value?.token 不相等！
-  const token = window?.Cookie.get('bst')
-  if (!token) {
+  const headers = createBossRequestHeaders()
+  if (!headers.zp_token) {
     toast.add({
       title: '没有获取到token,请刷新重试',
       color: 'error',
@@ -134,7 +139,7 @@ export async function getBossData(
   }
   try {
     const body = new FormData()
-    body.append('bossId', job.encryptUserId)
+    body.append('bossId', job.encryptBossId)
     body.append('securityId', job.securityId)
     body.append('bossSrc', '0')
 
@@ -144,8 +149,9 @@ export async function getBossData(
       zpData: BossZpBossData
     } = await fetch(url, {
       body: body,
+      credentials: 'same-origin',
+      headers,
       method: 'POST',
-      headers: { Zp_token: token },
     }).then((r) => r.json())
 
     if (res.code !== 0) {

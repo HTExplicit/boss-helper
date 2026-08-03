@@ -64,7 +64,7 @@ export const bossWorkflow = defineTaskWorkflow<BossHelperCtx, BoosJobData>(
       }
       return async (_, { rawData }) => {
         if (
-          rawData.detail.bossInfo.avatarStickerUrl.includes(
+          String(rawData.detail.bossInfo.avatarStickerUrl ?? '').includes(
             '492b4ca74ee6ee7bfecf8d0d363780c68ad8b582857d894c8eae833b21840fb6',
           )
         ) {
@@ -82,6 +82,7 @@ export const bossWorkflow = defineTaskWorkflow<BossHelperCtx, BoosJobData>(
     await sendPublishReq({
       securityId: rawData.jobitem.securityId,
       encryptJobId: rawData.jobitem.encryptJobId,
+      lid: rawData.jobitem.lid,
     })
     try {
       if (ctx.helper.conf.formData.sameCompanyFilter.value) {
@@ -110,7 +111,7 @@ export const bossWorkflow = defineTaskWorkflow<BossHelperCtx, BoosJobData>(
     })
     const bossData = await getBossData({
       securityId: rawData.jobitem.securityId,
-      encryptUserId: ctx.helper.uid,
+      encryptBossId: rawData.jobitem.encryptBossId,
     })
     rawData.boss = bossData
   }), // Boss信息获取

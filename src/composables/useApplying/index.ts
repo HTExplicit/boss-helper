@@ -4,6 +4,7 @@ import { PipelineCacheManager } from '@/composables/usePipelineCache'
 import type { PipelineCacheItem, ProcessorType } from '@/types/pipelineCache'
 
 import { HelperContext } from '../useHelper'
+import { isTerminalDeliveryError } from './deliverError'
 import { DependencyMissingError } from './handles'
 import {
   Handler,
@@ -258,6 +259,7 @@ export async function useDeliveryWorkflow<C extends HelperContext<C, T, S>, T, S
           }
           logger.error(`任务${t.label ?? t.id}执行失败`, e)
           skipPipeline = true
+          if (isTerminalDeliveryError(e)) throw e
           break
         } finally {
           if (res != null) {
@@ -343,7 +345,7 @@ export async function useDeliveryWorkflow<C extends HelperContext<C, T, S>, T, S
       }
     } catch (e) {
       logger.error(e)
-      stepMsg = `未知错误: ${e}`
+      stepMsg = e instanceof Error ? e.message : `未知错误: ${String(e)}`
     } finally {
       if (!stepMsg) {
         stepMsg = '投递结束'

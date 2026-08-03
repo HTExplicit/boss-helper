@@ -266,6 +266,9 @@ export class TaskRegistry<C extends HelperContext<C, T, S>, T, S = {}> {
       return
     }
     return async (ctx, { jobData }) => {
+      if (typeof jobData.jobDescription !== 'string' || !jobData.jobDescription.trim()) {
+        return taskResult.skip('工作内容为空，无法可靠筛选')
+      }
       const keyword = findMatchingKeyword(
         jobData.jobDescription,
         ctx.helper.conf.formData.jobContent.value,

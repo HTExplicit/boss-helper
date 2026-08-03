@@ -18,7 +18,9 @@ Object.assign(globalThis, {
 
 const { createBossRequestHeaders, createBossTraceId } =
   await import('../src/entrypoints/boss/requestContext')
-const { getJobDetail } = await import('../src/entrypoints/boss/requests')
+const { getBossData, getJobDetail, sendPublishReq } =
+  await import('../src/entrypoints/boss/requests')
+const { UnknownDeliveryResultError } = await import('../src/composables/useApplying/deliverError')
 
 describe('BOSS native request context', () => {
   test('reproduces the native trace id shape deterministically', () => {
@@ -54,5 +56,59 @@ describe('BOSS native request context', () => {
       token: 'page-token',
       zp_token: 'zp-token',
     })
+  })
+
+  test('sends the native delivery identity including lid', async () => {
+    let request
+    globalThis.fetch = async (url, options) => {
+      request = { url, options }
+      return { json: async () => ({ code: 0, message: 'success' }) }
+    }
+
+    await sendPublishReq({
+      securityId: 'security-1',
+      encryptJobId: 'job-1',
+      lid: 'lid-1',
+    })
+
+    expect(String(request.url)).toContain('securityId=security-1')
+    expect(String(request.url)).toContain('jobId=job-1')
+    expect(String(request.url)).toContain('lid=lid-1')
+    expect(request.options).toMatchObject({
+      credentials: 'same-origin',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-Requested-With': 'XMLHttpRequest',
+        token: 'page-token',
+        zp_token: 'zp-token',
+      },
+    })
+  })
+
+  test('does not retry when the delivery result is unknown', async () => {
+    let requests = 0
+    globalThis.fetch = async () => {
+      requests += 1
+      throw new TypeError('network lost')
+    }
+
+    await expect(
+      sendPublishReq({ securityId: 'security-1', encryptJobId: 'job-1', lid: 'lid-1' }),
+    ).rejects.toBeInstanceOf(UnknownDeliveryResultError)
+    expect(requests).toBe(1)
+  })
+
+  test('requests recruiter data with the job recruiter id', async () => {
+    let body
+    globalThis.fetch = async (_url, options) => {
+      body = options.body
+      return { json: async () => ({ code: 0, message: 'success', zpData: { data: {} } }) }
+    }
+
+    await getBossData({ securityId: 'security-1', encryptBossId: 'boss-1' })
+
+    expect(body.get('bossId')).toBe('boss-1')
+    expect(body.get('securityId')).toBe('security-1')
   })
 })
