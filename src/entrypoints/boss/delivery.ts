@@ -5,6 +5,7 @@ import {
   TaskRegistry,
   taskResult,
 } from '@/composables/useApplying/handles'
+import { recordConfirmedDelivery } from '@/composables/useApplying/safety'
 import { defineTaskHandler, defineTaskWorkflow } from '@/composables/useApplying/type'
 
 import { BossHelperCtx } from '.'
@@ -84,6 +85,7 @@ export const bossWorkflow = defineTaskWorkflow<BossHelperCtx, BoosJobData>(
       encryptJobId: rawData.jobitem.encryptJobId,
       lid: rawData.jobitem.lid,
     })
+    recordConfirmedDelivery(ctx.helper.statistics.todayData)
     try {
       if (ctx.helper.conf.formData.sameCompanyFilter.value) {
         await rememberDedupeId(sameCompanyKey, ctx.helper.uid, getCompanyDedupeId(jobData))

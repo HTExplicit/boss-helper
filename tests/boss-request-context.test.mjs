@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, test } from 'bun:test'
 
 Object.assign(globalThis, {
   document: {
@@ -20,7 +20,13 @@ const { createBossRequestHeaders, createBossTraceId } =
   await import('../src/entrypoints/boss/requestContext')
 const { getBossData, getJobDetail, sendPublishReq } =
   await import('../src/entrypoints/boss/requests')
-const { UnknownDeliveryResultError } = await import('../src/composables/useApplying/deliverError')
+const { bossRequestGate } = await import('../src/entrypoints/boss/riskControl')
+const { GreetError, LimitError, RiskControlError, UnknownDeliveryResultError } =
+  await import('../src/composables/useApplying/deliverError')
+
+beforeEach(() => {
+  bossRequestGate.reset(0)
+})
 
 describe('BOSS native request context', () => {
   test('reproduces the native trace id shape deterministically', () => {
@@ -99,6 +105,82 @@ describe('BOSS native request context', () => {
     expect(requests).toBe(1)
   })
 
+  test('stops instead of automatically acknowledging the 120-contact warning', async () => {
+    let requests = 0
+    globalThis.fetch = async () => {
+      requests += 1
+      return {
+        json: async () => ({
+          code: 1,
+          message: 'limit',
+          zpData: {
+            bizData: {
+              chatRemindDialog: {
+                ba: 'confirm-token',
+                content: '您今天已与120位BOSS沟通',
+              },
+            },
+          },
+        }),
+      }
+    }
+
+    await expect(
+      sendPublishReq({ securityId: 'security-1', encryptJobId: 'job-1', lid: 'lid-1' }),
+    ).rejects.toBeInstanceOf(LimitError)
+    expect(requests).toBe(1)
+  })
+
+  test('latches HTTP risk-control responses and prevents later requests', async () => {
+    let requests = 0
+    globalThis.fetch = async () => {
+      requests += 1
+      return {
+        ok: false,
+        status: 429,
+        url: 'https://www.zhipin.com/wapi/zpgeek/job/detail.json',
+        text: async () => '操作过于频繁',
+      }
+    }
+
+    await expect(getJobDetail({ securityId: 'security-1', lid: 'lid-1' })).rejects.toBeInstanceOf(
+      RiskControlError,
+    )
+    await expect(getJobDetail({ securityId: 'security-2', lid: 'lid-2' })).rejects.toBeInstanceOf(
+      RiskControlError,
+    )
+    expect(requests).toBe(1)
+  })
+
+  test('treats a 200 environment-abnormal response as risk control', async () => {
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      url: 'https://www.zhipin.com/wapi/zpgeek/job/detail.json',
+      text: async () => JSON.stringify({ code: 1, message: '当前网络环境异常，请稍后再试' }),
+    })
+
+    await expect(getJobDetail({ securityId: 'security-1', lid: 'lid-1' })).rejects.toBeInstanceOf(
+      RiskControlError,
+    )
+  })
+
+  test('stops the detail batch after an ambiguous network failure', async () => {
+    let requests = 0
+    globalThis.fetch = async () => {
+      requests += 1
+      throw new TypeError('connection reset')
+    }
+
+    await expect(getJobDetail({ securityId: 'security-1', lid: 'lid-1' })).rejects.toBeInstanceOf(
+      RiskControlError,
+    )
+    await expect(getJobDetail({ securityId: 'security-2', lid: 'lid-2' })).rejects.toBeInstanceOf(
+      RiskControlError,
+    )
+    expect(requests).toBe(1)
+  })
+
   test('requests recruiter data with the job recruiter id', async () => {
     let body
     globalThis.fetch = async (_url, options) => {
@@ -110,5 +192,31 @@ describe('BOSS native request context', () => {
 
     expect(body.get('bossId')).toBe('boss-1')
     expect(body.get('securityId')).toBe('security-1')
+  })
+
+  test('does not automatically retry recruiter data requests', async () => {
+    let requests = 0
+    globalThis.fetch = async () => {
+      requests += 1
+      return { json: async () => ({ code: 1, message: '非好友关系' }) }
+    }
+
+    await expect(
+      getBossData({ securityId: 'security-1', encryptBossId: 'boss-1' }),
+    ).rejects.toBeInstanceOf(GreetError)
+    expect(requests).toBe(1)
+  })
+
+  test('keeps recruiter risk-control failures terminal', async () => {
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 403,
+      url: 'https://www.zhipin.com/wapi/zpchat/geek/getBossData',
+      text: async () => '安全验证',
+    })
+
+    await expect(
+      getBossData({ securityId: 'security-1', encryptBossId: 'boss-1' }),
+    ).rejects.toBeInstanceOf(RiskControlError)
   })
 })

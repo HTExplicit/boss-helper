@@ -66,6 +66,44 @@ describe('delivery terminal failures', () => {
     expect(helper.jobResultMaps.get('job-1')?.status).toBe('error')
     expect(helper.jobResultMaps.get('job-2')?.status).toBe('wait')
   })
+
+  test('enforces the configured daily delivery limit before another job', async () => {
+    const jobs = [{ key: 'job-1', jobName: 'First', brand: { name: 'A' } }]
+    let attempts = 0
+    const helper = {
+      conf: {
+        formData: {
+          deliveryLimit: { value: 2 },
+          delayDeliveryStarts: 0,
+          delayDeliveryInterval: 0,
+          delayDeliveryPageNext: 0,
+        },
+      },
+      currentJob: ref(''),
+      jobList: ref(jobs),
+      jobMaps: new Map(),
+      jobResultMaps: new Map(),
+      notification: async () => undefined,
+      statistics: { todayData: { success: 2, total: 2, tasks: {} } },
+      loadMoreJob: async () => false,
+    }
+    const task = {
+      id: 'deliver',
+      deps: [],
+      before: [],
+      after: [],
+      task: () => async () => {
+        attempts += 1
+      },
+    }
+    const workflow = await useDeliveryWorkflow([task], helper)
+
+    await workflow.executeAll(new Map([['job-1', {}]]))
+
+    expect(workflow.status.value).toBe('error')
+    expect(workflow.errorMessage.value).toContain('每日投递上限')
+    expect(attempts).toBe(0)
+  })
 })
 
 describe('delivery workflow rebuilds', () => {

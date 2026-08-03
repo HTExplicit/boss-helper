@@ -2,6 +2,7 @@ import mqtt from 'mqtt'
 
 import { getUuid } from '@/utils'
 
+import { requestBossJson } from '../riskControl'
 import { ProtoBufferMessage } from './geek-chat-core'
 
 export class GeekChatClientManager {
@@ -17,7 +18,7 @@ export class GeekChatClientManager {
       zpData: {
         wt2: string
       }
-    } = await fetch(`https://www.zhipin.com/wapi/zppassport/get/wt`).then((res) => res.json())
+    } = await requestBossJson(() => fetch(`https://www.zhipin.com/wapi/zppassport/get/wt`))
     if (res.code !== 0) {
       throw new Error(`获取 wt 失败: ${res.message}`)
     }

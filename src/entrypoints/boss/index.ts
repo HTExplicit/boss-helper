@@ -16,6 +16,7 @@ import { GeekChatClientManager } from './chat'
 import { BoosJobData, bossWorkflow } from './delivery'
 import { isBossJobRoute, MountCoordinator } from './mount'
 import { getJobDetail, uploadImage } from './requests'
+import { bossRequestGate } from './riskControl'
 import { BossZpDetailData, BossZpJobItemData } from './types'
 
 function removeAd() {
@@ -131,6 +132,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
 
   geek: GeekChatClientManager | null = null
   private geekPromise: Promise<GeekChatClientManager> | null = null
+  private startPromise: Promise<void> | null = null
 
   _page = ref({ page: 1, pageSize: 15 })
   _pageHasMore = ref(true)
@@ -215,10 +217,21 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
   }
 
   async start() {
-    if (!this.workflow) {
-      this.workflow = await bossWorkflow(this)
+    if (this.startPromise) return this.startPromise
+
+    const pending = (async () => {
+      await this.statistics.updateStatistics()
+      if (!this.workflow) {
+        this.workflow = await bossWorkflow(this)
+      }
+      await this.workflow.executeAll(this._jobDataMap)
+    })()
+    this.startPromise = pending
+    try {
+      await pending
+    } finally {
+      if (this.startPromise === pending) this.startPromise = null
     }
-    await this.workflow.executeAll(this._jobDataMap)
   }
 
   async sendMessage(data: WorkflowData<BoosJobData, {}>, msgs: FormDataInput['value']) {
@@ -236,7 +249,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
       msgs = [{ type: 'text', content: msgs }]
     }
     for (const msg of msgs) {
-      var m
+      let m: any
       // Each chat message needs its own client id; reusing one makes later messages look duplicated.
       stanza.clientMid = Date.now()
       if (msg.type === 'image') {
@@ -261,9 +274,11 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
       } else {
         throw new Error('不支持的消息类型:' + msg['type'])
       }
-      geek.client.publish('chat', geek.msgBuilder.encode(m), {
-        qos: 1,
-        retain: true,
+      await bossRequestGate.run(async () => {
+        geek.client.publish('chat', geek.msgBuilder.encode(m), {
+          qos: 1,
+          retain: true,
+        })
       })
       await new Promise((resolve) => setTimeout(resolve, 1500))
     }

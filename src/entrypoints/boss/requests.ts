@@ -6,12 +6,14 @@ import {
   LimitError,
   PublishError,
   RateLimitError,
+  RiskControlError,
   UnknownDeliveryResultError,
 } from '@/composables/useApplying/deliverError'
 import { calculateFileMD5 } from '@/utils/file'
 import { logger } from '@/utils/logger'
 
 import { createBossRequestHeaders } from './requestContext'
+import { bossRequestGate, requestBossJson } from './riskControl'
 import { BossZpBossData, BossZpDetailData } from './types'
 
 // const { userInfo } = useStore()
@@ -37,11 +39,23 @@ export async function getJobDetail(params: { securityId: string; lid: string }):
   url.searchParams.set('lid', params.lid)
   url.searchParams.set('_', String(Date.now()))
 
-  return fetch(url.toString(), {
-    credentials: 'same-origin',
-    headers,
-    signal: AbortSignal.timeout(5000),
-  }).then((r) => r.json())
+  try {
+    return await requestBossJson(() =>
+      fetch(url.toString(), {
+        credentials: 'same-origin',
+        headers,
+        signal: AbortSignal.timeout(5000),
+      }),
+    )
+  } catch (error) {
+    if (error instanceof BossHelperError) throw error
+    const blocked = new RiskControlError(
+      `岗位详情请求异常，已停止本页后续自动请求: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    )
+    bossRequestGate.trip(blocked)
+    throw blocked
+  }
 }
 
 export async function sendPublishReq(
@@ -64,15 +78,17 @@ export async function sendPublishReq(
     throw new PublishError('没有获取到token')
   }
   try {
-    const res = await fetch(url, {
-      body: new URLSearchParams(_params),
-      credentials: 'same-origin',
-      headers: {
-        ...headers,
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      method: 'POST',
-    }).then((r) => r.json())
+    const res: any = await requestBossJson(() =>
+      fetch(url, {
+        body: new URLSearchParams(_params),
+        credentials: 'same-origin',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        method: 'POST',
+      }),
+    )
 
     res.code !== 0 && logger.error(`投递失败`, res)
 
@@ -80,24 +96,7 @@ export async function sendPublishReq(
       const content = String(
         res?.zpData?.bizData?.chatRemindDialog?.content || res.message || '未知错误',
       )
-      // 命中限额弹窗 → 立刻发送确认请求
-      if (content.includes('您今天已与120位BOSS沟通')) {
-        try {
-          const url = new URL('https://www.zhipin.com/wapi/zpCommon/actionLog/geek/chatremind.json')
-          url.searchParams.set('ba', res.zpData.bizData.chatRemindDialog.ba)
-          url.searchParams.set('action', 'addf-limit-popup-c')
-          await fetch(url, {
-            credentials: 'same-origin',
-            headers,
-            method: 'POST',
-          })
-
-          return sendPublishReq(data, { cid: 1 })
-        } catch (e) {
-          logger.error('尝试确认投递限制失败', e)
-          throw new PublishError(`投递限制确认失败]${content}`)
-        }
-      } else if (content.includes('您今天已与150位BOSS沟通')) {
+      if (/您今天已与\d+位BOSS沟通/.test(content)) {
         throw new LimitError(content)
       } else if (content.includes('操作过于频繁')) {
         throw new RateLimitError(content)
@@ -119,14 +118,10 @@ export async function sendPublishReq(
   }
 }
 
-export async function getBossData(
-  job: { encryptBossId: string; securityId: string },
-  errorMsg?: string,
-  retries = 3,
-): Promise<BossZpBossData> {
-  if (retries === 0) {
-    throw new GreetError(errorMsg ?? '重试多次失败')
-  }
+export async function getBossData(job: {
+  encryptBossId: string
+  securityId: string
+}): Promise<BossZpBossData> {
   const url = 'https://www.zhipin.com/wapi/zpchat/geek/getBossData'
   // userInfo.value?.token 不相等！
   const headers = createBossRequestHeaders()
@@ -147,25 +142,26 @@ export async function getBossData(
       code: number
       message: string
       zpData: BossZpBossData
-    } = await fetch(url, {
-      body: body,
-      credentials: 'same-origin',
-      headers,
-      method: 'POST',
-    }).then((r) => r.json())
+    } = await requestBossJson(() =>
+      fetch(url, {
+        body: body,
+        credentials: 'same-origin',
+        headers,
+        method: 'POST',
+      }),
+    )
 
     if (res.code !== 0) {
-      if (res.message === '非好友关系') {
-        return await getBossData(job, '非好友关系', retries - 1)
-      }
       throw new GreetError(`状态错误:${res.message}`)
     }
     return res.zpData
   } catch (e: any) {
-    if (e instanceof GreetError) {
+    if (e instanceof BossHelperError) {
       throw e
     }
-    return getBossData(job, e?.message as string, retries - 1)
+    throw new GreetError(`Boss信息获取失败，不会自动重试: ${e?.message ?? String(e)}`, {
+      cause: e,
+    })
   }
 }
 
@@ -218,14 +214,16 @@ export async function uploadImage(securityId: string, file: File) {
       flagKey: any
       fileName: any
     }
-  } = await fetch('https://www.zhipin.com/wapi/zpupload/quicklyUpload', {
-    headers: {
-      zp_token: token,
-    },
-    referrer: 'https://www.zhipin.com/web/geek/chat',
-    body: params,
-    method: 'POST',
-  }).then((res) => res.json())
+  } = await requestBossJson(() =>
+    fetch('https://www.zhipin.com/wapi/zpupload/quicklyUpload', {
+      headers: {
+        zp_token: token,
+      },
+      referrer: 'https://www.zhipin.com/web/geek/chat',
+      body: params,
+      method: 'POST',
+    }),
+  )
   if (quickRes.code === 0 && quickRes.zpData && quickRes.zpData.url) {
     return {
       tinyImage: {
@@ -278,14 +276,16 @@ export async function uploadImage(securityId: string, file: File) {
       flagKey: any
       fileName: any
     }
-  } = await fetch('https://www.zhipin.com/wapi/zpupload/image/uploadSingle', {
-    headers: {
-      zp_token: token,
-    },
-    referrer: 'https://www.zhipin.com/web/geek/chat',
-    body: body,
-    method: 'POST',
-  }).then((res) => res.json())
+  } = await requestBossJson(() =>
+    fetch('https://www.zhipin.com/wapi/zpupload/image/uploadSingle', {
+      headers: {
+        zp_token: token,
+      },
+      referrer: 'https://www.zhipin.com/web/geek/chat',
+      body: body,
+      method: 'POST',
+    }),
+  )
   if (res.code !== 0) {
     throw new Error('上传图片失败:' + res.message)
   }
