@@ -116,7 +116,15 @@ export async function useDeliveryWorkflow<C extends HelperContext<C, T, S>, T, S
     const _resolvedHandlers = new Map<string, any>()
     const errors = new Map<string, any>()
 
-    const rawTasks = items.flatMap((i) => (typeof i === 'function' ? { ...i() } : { ...i }))
+    const rawTasks = items.flatMap((item) => {
+      const definitions = typeof item === 'function' ? [item()] : item
+      return (Array.isArray(definitions) ? definitions : [definitions]).map((task) => ({
+        ...task,
+        deps: [...task.deps],
+        before: [...task.before],
+        after: [...task.after],
+      }))
+    })
     const requiredIds = new Set<string>()
     for (const task of rawTasks) {
       try {

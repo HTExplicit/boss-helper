@@ -9,6 +9,7 @@ import { exportJson, importJson } from '@/utils/jsonImportExport'
 import { logger } from '@/utils/logger'
 
 import { defaultFormData } from './info'
+import { createDefaultFormData, mergeFormData, replaceFormData, resetFormData } from './state'
 
 export * from './info'
 
@@ -33,7 +34,7 @@ export const appearanceConf = useStorageAsync(
   { mergeDefaults: true },
 )
 const isLoading = ref(true)
-const formData: FormData = reactive(defaultFormData)
+const formData: FormData = reactive(createDefaultFormData())
 const formDataPreset = ref('default')
 const formDataPresets = ref([
   {
@@ -155,6 +156,12 @@ export const useConf = () => {
     return from
   }
 
+  async function readFormData(): Promise<FormData> {
+    let from = await counter.storageGet<Partial<FormData>>(formDataKey(), {})
+    from = (await formDataHandler(from)) ?? from
+    return deepmerge<FormData>(createDefaultFormData(), jsonClone(from))
+  }
+
   async function init() {
     isLoading.value = true
     try {
@@ -168,10 +175,7 @@ export const useConf = () => {
       formDataPreset.value = rawFormDataPreset
       formDataPresets.value = rawFormDataPresets
 
-      let from = await counter.storageGet<Partial<FormData>>(formDataKey(), {})
-      from = (await formDataHandler(from)) ?? from
-      const data = deepmerge<FormData>(defaultFormData, from)
-      Object.assign(formData, data)
+      replaceFormData(formData, await readFormData())
     } catch (e) {
       toast.add({
         title: `配置加载失败: ${String(e)}`,
@@ -207,8 +211,7 @@ export const useConf = () => {
   }
 
   async function confReload() {
-    const v = deepmerge<FormData>(defaultFormData, await counter.storageGet(formDataKey(), {}))
-    deepmerge(formData, v, { clone: false })
+    replaceFormData(formData, await readFormData())
     logger.debug('formData已重置')
     toast.add({
       title: '重置成功',
@@ -217,14 +220,13 @@ export const useConf = () => {
   }
 
   async function confExport() {
-    const data = deepmerge<FormData>(defaultFormData, await counter.storageGet(formDataKey(), {}))
-    exportJson(data, '打招呼配置')
+    exportJson(await readFormData(), '打招呼配置')
   }
 
   async function confImport() {
     let jsonData = await importJson<Partial<FormData>>()
     jsonData = (await formDataHandler(jsonData)) ?? jsonData
-    deepmerge(formData, jsonData, { clone: false })
+    mergeFormData(formData, jsonData)
     toast.add({
       title: '导入成功, 切记要手动保存哦',
       color: 'success',
@@ -232,7 +234,7 @@ export const useConf = () => {
   }
 
   function confRecommend() {
-    deepmerge(
+    mergeFormData(
       formData,
       [
         'deliveryLimit',
@@ -260,7 +262,7 @@ export const useConf = () => {
   }
 
   function confDelete() {
-    deepmerge(formData, defaultFormData)
+    resetFormData(formData)
     logger.debug('formData已清空')
     toast.add({
       title: '配置清空成功, 不会自动保存, 请手动保存或重载恢复',
@@ -317,7 +319,7 @@ export const useConf = () => {
     isLoading.value = true
     try {
       formDataPreset.value = value
-      counter.storageSet(formDataPresetKey, value)
+      await counter.storageSet(formDataPresetKey, value)
       await init()
     } catch (e) {
       toast.add({

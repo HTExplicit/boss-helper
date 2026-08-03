@@ -67,3 +67,39 @@ describe('delivery terminal failures', () => {
     expect(helper.jobResultMaps.get('job-2')?.status).toBe('wait')
   })
 })
+
+describe('delivery workflow rebuilds', () => {
+  test('does not duplicate before handlers across rebuilds', async () => {
+    let beforeCalls = 0
+    let taskCalls = 0
+    const task = {
+      id: 'screen',
+      deps: [],
+      before: [],
+      after: [],
+      task: () => ({
+        before: [async () => void (beforeCalls += 1)],
+        fn: async () => void (taskCalls += 1),
+      }),
+    }
+    const helper = {
+      jobList: ref([]),
+      jobMaps: new Map(),
+      jobResultMaps: new Map(),
+      statistics: { todayData: { tasks: {} } },
+    }
+    const workflow = await useDeliveryWorkflow([task], helper)
+
+    await workflow.rebuild()
+    await workflow.rebuild()
+    await workflow.execute({
+      jobData: { key: 'job-1', jobName: 'Test', brand: { name: 'A' } },
+      rawData: {},
+      state: {},
+    })
+
+    expect(beforeCalls).toBe(1)
+    expect(taskCalls).toBe(1)
+    expect(task.before).toHaveLength(0)
+  })
+})

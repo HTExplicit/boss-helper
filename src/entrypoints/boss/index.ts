@@ -129,7 +129,8 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
   label = 'Boss直聘'
   key = 'boss'
 
-  geek!: GeekChatClientManager
+  geek: GeekChatClientManager | null = null
+  private geekPromise: Promise<GeekChatClientManager> | null = null
 
   _page = ref({ page: 1, pageSize: 15 })
   _pageHasMore = ref(true)
@@ -186,6 +187,10 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
   }
 
   async loadMoreJob(delay: Promise<any>): Promise<boolean> {
+    if (!this._pageHasMore.value) {
+      logger.debug('翻页: 已到最后一页')
+      return false
+    }
     try {
       const oldLen = this._jobList.value.length
       const oldFirstJobId = this._jobList.value[0]?.encryptJobId ?? ''
@@ -218,6 +223,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
 
   async sendMessage(data: WorkflowData<BoosJobData, {}>, msgs: FormDataInput['value']) {
     logger.info('发送消息', { jobKey: data.jobData.key, msg: msgs })
+    const geek = await this.getGeekClient()
 
     const stanza = {
       uid: Number(data.rawData.boss.data.bossId),
@@ -242,25 +248,42 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
         const file = new File([u8Array.buffer], response.name, { type: response.type })
         const img = await uploadImage(data.rawData.boss.data.securityId, file)
 
-        m = this.geek.msgBuilder.createImageMessage(stanza, {
+        m = geek.msgBuilder.createImageMessage(stanza, {
           content: {
             iid: 0,
             ...img,
           },
         })
       } else if (msg.type === 'text') {
-        m = this.geek.msgBuilder.createTextMessage(stanza, {
+        m = geek.msgBuilder.createTextMessage(stanza, {
           text: msg.content,
         })
       } else {
         throw new Error('不支持的消息类型:' + msg['type'])
       }
-      this.geek.client.publish('chat', this.geek.msgBuilder.encode(m), {
+      geek.client.publish('chat', geek.msgBuilder.encode(m), {
         qos: 1,
         retain: true,
       })
       await new Promise((resolve) => setTimeout(resolve, 1500))
     }
+  }
+
+  private async getGeekClient(): Promise<GeekChatClientManager> {
+    if (this.geek) return this.geek
+    if (!this.geekPromise) {
+      const geek = new GeekChatClientManager()
+      this.geekPromise = geek
+        .connect()
+        .then(() => {
+          this.geek = geek
+          return geek
+        })
+        .finally(() => {
+          this.geekPromise = null
+        })
+    }
+    return this.geekPromise
   }
 
   async onMount(path = this.rootVue.$route.path): Promise<void> {
@@ -305,8 +328,6 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
 
     this.initNetConf()
     const contentElm = elm.querySelector<HTMLDivElement>('.recommend-result-inner')
-    this.geek = new GeekChatClientManager()
-    await this.geek.connect()
     this.stopAppearanceWatch = watch(
       appearanceConf.value,
       (v) => {

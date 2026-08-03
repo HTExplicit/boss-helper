@@ -14,6 +14,10 @@ async function saveConfig() {
   await conf.confSaving()
   helper.reset()
 }
+
+async function switchPreset(value: string | undefined) {
+  if (value) await conf.switchPreset(value)
+}
 </script>
 
 <template>
@@ -116,6 +120,7 @@ async function saveConfig() {
               :items="conf.formDataPresets.value"
               value-key="value"
               create-item
+              @update:model-value="switchPreset"
               @create="conf.createPreset"
             />
           </UFormField>
