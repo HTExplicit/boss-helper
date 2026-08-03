@@ -35,9 +35,9 @@ describe('BOSS request safety gate', () => {
 
   test('uses the lower configured limit and a hard safety ceiling', () => {
     expect(getEffectiveDeliveryLimit(20)).toBe(20)
-    expect(getEffectiveDeliveryLimit(120)).toBe(100)
-    expect(getEffectiveDeliveryLimit(155)).toBe(100)
-    expect(getEffectiveDeliveryLimit(Number.NaN)).toBe(100)
+    expect(getEffectiveDeliveryLimit(120)).toBe(120)
+    expect(getEffectiveDeliveryLimit(155)).toBe(150)
+    expect(getEffectiveDeliveryLimit(Number.NaN)).toBe(150)
   })
 
   test('records a delivery immediately after the platform confirms it', () => {

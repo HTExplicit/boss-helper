@@ -1,4 +1,4 @@
-export const MAX_SAFE_DAILY_DELIVERIES = 100
+export const MAX_SAFE_DAILY_DELIVERIES = 150
 
 export function getEffectiveDeliveryLimit(configured: unknown): number {
   const parsed = Number(configured)
