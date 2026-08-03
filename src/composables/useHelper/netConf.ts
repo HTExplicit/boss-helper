@@ -1,3 +1,5 @@
+import type { Toast } from '@nuxt/ui/runtime/composables/useToast.js'
+
 import { counter } from '@/message'
 import {
   loadNetConf,
@@ -8,6 +10,34 @@ import {
 
 export type { NetConf, NotificationAlert, NotificationNotification } from '@/services/netConf'
 const netNotificationMap = new Map<string, boolean>()
+
+type LegacyToastData = Omit<NotificationNotification['data'], 'type'> & {
+  message?: string
+  dangerouslyUseHTMLString?: boolean
+  type?: string
+}
+
+/** Convert the pre-0.7 remote notification shape to the Nuxt UI 4 Toast API. */
+export function normalizeNotificationToast(data: LegacyToastData) {
+  const {
+    url: _url,
+    message,
+    dangerouslyUseHTMLString: _dangerouslyUseHTMLString,
+    type,
+    ...rest
+  } = data
+  const legacyColor: Toast['color'] =
+    type === 'success' || type === 'warning' || type === 'error' || type === 'info'
+      ? type
+      : undefined
+  const rootType = type === 'foreground' || type === 'background' ? type : undefined
+  return {
+    ...rest,
+    ...(rest.description === undefined && message !== undefined ? { description: message } : {}),
+    ...(rest.color === undefined && legacyColor ? { color: legacyColor } : {}),
+    ...(rootType ? { type: rootType } : {}),
+  } as Partial<Toast>
+}
 
 async function netNotification(
   item: NotificationAlert | NotificationNotification,
@@ -23,7 +53,7 @@ async function netNotification(
   netNotificationMap.set(item.key, true)
   if (item.type === 'notification') {
     void toast.add({
-      ...item.data,
+      ...normalizeNotificationToast(item.data),
       duration: 0,
       'onUpdate:open': () => {
         void counter.storageSet(

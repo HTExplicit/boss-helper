@@ -1,6 +1,35 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { normalizeNotificationToast } from '@/composables/useHelper/netConf'
 import { LOCAL_NET_CONF, loadNetConf, type NetConfFetch } from '@/services/netConf'
+
+describe('normalizeNotificationToast', () => {
+  it('converts legacy notification fields without forwarding an invalid toast type', () => {
+    expect(
+      normalizeNotificationToast({
+        title: '旧公告',
+        message: '公告内容',
+        type: 'success',
+        dangerouslyUseHTMLString: true,
+        url: 'https://example.test',
+      }),
+    ).toEqual({
+      title: '旧公告',
+      description: '公告内容',
+      color: 'success',
+    })
+  })
+
+  it('keeps valid Reka toast types and explicit Nuxt colors', () => {
+    expect(
+      normalizeNotificationToast({
+        title: '后台任务',
+        type: 'background',
+        color: 'primary',
+      }),
+    ).toEqual({ title: '后台任务', color: 'primary', type: 'background' })
+  })
+})
 
 describe('loadNetConf', () => {
   it('uses a valid configuration from the maintained fork', async () => {
