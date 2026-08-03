@@ -51,6 +51,17 @@ beforeAll(async () => {
       persistedRevision: 1,
       error: null,
     }),
+    legacyMigrationReport: ref({
+      version: 1,
+      status: 'review-required',
+      sourceKey: 'local:web-geek-job-FormData',
+      sourceKeys: ['local:web-geek-job-FormData'],
+      migratedFields: ['filter.jobTitle', 'filter.jobDescription'],
+      reviewItems: [
+        { field: 'filter.salary', label: '旧薪资区间', reason: '需要确认新的期望起薪' },
+      ],
+      migratedAt: 1,
+    }),
     validationErrors: ref([]),
     operationalValidationErrors: ref([]),
     deliveryValidationErrors: ref([
@@ -120,6 +131,10 @@ describe('Settings V2 center', () => {
     expect(wrapper.text()).not.toContain('岗位名已启用，但关键词为空')
     expect(wrapper.find('[data-testid="export-settings"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="clear-screening"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="legacy-migration-report"]').text()).toContain(
+      '已迁移 2 项兼容配置',
+    )
+    expect(wrapper.get('[data-testid="legacy-migration-report"]').text()).toContain('旧薪资区间')
   })
 
   it('wires configuration/statistics transfer and confirmed category clearing', async () => {

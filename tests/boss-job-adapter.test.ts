@@ -42,4 +42,55 @@ describe('convertBossJob', () => {
       contact: true,
     })
   })
+
+  it('normalizes drifted card fields before they reach screening', () => {
+    const raw = {
+      encryptJobId: 'job-2',
+      encryptBrandId: 'brand-2',
+      encryptBossId: 'boss-2',
+      contact: 1,
+      jobName: null,
+      jobLabels: ['3-5年', null, 42],
+      skills: ['Vue', undefined, { name: 'TypeScript' }],
+      welfareList: '双休',
+      gps: { longitude: 'not-a-number', latitude: 31.2 },
+      lastModifyTime: 'yesterday',
+      bossCert: undefined,
+      goldHunter: undefined,
+      bossOnline: 'yes',
+    } as unknown as BossZpJobItemData
+
+    const job = convertBossJob(raw)
+
+    expect(job).toMatchObject({
+      key: 'boss::job-2',
+      jobName: '',
+      positionName: '',
+      contact: false,
+      experienceName: '3-5年',
+      degreeName: '学历不限',
+      showSkills: ['Vue'],
+      jobLabels: ['3-5年'],
+      skills: ['Vue'],
+      welfareList: [],
+      activeTime: undefined,
+      activeTimeStr: undefined,
+      addressCoords: undefined,
+      boss: {
+        name: '',
+        title: '',
+        avatar: '',
+        certificated: false,
+        isHeadhunter: false,
+        isFriend: false,
+        isOnline: false,
+      },
+      brand: {
+        name: '',
+        logo: '',
+        scale: '',
+        industry: '',
+      },
+    })
+  })
 })

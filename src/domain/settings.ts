@@ -2,6 +2,23 @@ import type { KeywordRule } from './filtering'
 import type { ValidationIssue, ValidationScope } from './validation'
 
 export const SETTINGS_V2_KEY = 'local:boss-helper:settings:v2'
+export const LEGACY_MIGRATION_REPORT_KEY = 'local:boss-helper:migration:legacy-v1'
+
+export interface LegacyMigrationReviewItem {
+  field: string
+  label: string
+  reason: string
+}
+
+export interface LegacyMigrationReport {
+  version: 1
+  status: 'pending' | 'migrated' | 'review-required'
+  sourceKey: string
+  sourceKeys: string[]
+  migratedFields: string[]
+  reviewItems: LegacyMigrationReviewItem[]
+  migratedAt: number
+}
 
 export interface RangeRule {
   enabled: boolean
@@ -233,6 +250,282 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
+type UnknownRecord = Record<string, unknown>
+
+function asRecord(value: unknown): UnknownRecord | null {
+  return value != null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as UnknownRecord)
+    : null
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter((item) => {
+      const key = item.toLocaleLowerCase()
+      if (!key || seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function boundedNumber(value: unknown, min: number, max: number): number | null {
+  const number = finiteNumber(value)
+  return number != null && number >= min && number <= max ? number : null
+}
+
+function positiveNumber(value: unknown): number | null {
+  const number = finiteNumber(value)
+  return number != null && number > 0 ? number : null
+}
+
+function legacyToggle(value: unknown): boolean | null {
+  const record = asRecord(value)
+  return typeof record?.value === 'boolean' ? record.value : null
+}
+
+function hasStoredValues(value: unknown): boolean {
+  if (Array.isArray(value)) return value.length > 0
+  const record = asRecord(value)
+  return record != null && Object.values(record).some(hasStoredValues)
+}
+
+function finalMigrationStatus(
+  report: Pick<LegacyMigrationReport, 'reviewItems'>,
+): LegacyMigrationReport['status'] {
+  return report.reviewItems.length > 0 ? 'review-required' : 'migrated'
+}
+
+function migrateLegacyForm(
+  form: UnknownRecord,
+  sourceKey: string,
+  sourceKeys: string[],
+  legacyDedupe: { company: unknown; hr: unknown },
+): { settings: SettingsV2; report: LegacyMigrationReport } {
+  const settings = createDefaultSettings()
+  const migratedFields: string[] = []
+  const reviewItems: LegacyMigrationReviewItem[] = []
+  const migrated = (field: string): void => {
+    if (!migratedFields.includes(field)) migratedFields.push(field)
+  }
+  const review = (field: string, label: string, reason: string): void => {
+    if (!reviewItems.some((item) => item.field === field)) {
+      reviewItems.push({ field, label, reason })
+    }
+  }
+  const keyword = (sourceField: string, field: string, target: KeywordRule): void => {
+    const source = asRecord(form[sourceField])
+    if (!source) return
+    target.enabled = source.enable === true
+    target.mode = source.include === true ? 'include' : 'exclude'
+    target.match = 'any'
+    target.keywords = stringList(source.value)
+    migrated(field)
+  }
+
+  keyword('jobTitle', 'filter.jobTitle', settings.filter.jobTitle)
+  keyword('jobContent', 'filter.jobDescription', settings.filter.jobDescription)
+  keyword('company', 'filter.company', settings.filter.company)
+  keyword('jobAddress', 'filter.fullAddress', settings.filter.fullAddress)
+
+  const companySize = asRecord(form.companySizeRange)
+  if (companySize) {
+    const range = Array.isArray(companySize.value) ? companySize.value : []
+    const min = finiteNumber(range[0])
+    const max = finiteNumber(range[1])
+    if (min != null && max != null) {
+      settings.filter.companySize = { enabled: companySize.enable === true, min, max }
+      migrated('filter.companySize')
+    } else if (companySize.enable === true) {
+      review('filter.companySize', '旧公司规模', '区间数据不完整，未自动启用')
+    }
+  }
+
+  const booleanMappings: Array<[string, string, (value: boolean) => void]> = [
+    [
+      'goldHunterFilter',
+      'filter.excludeHeadhunter',
+      (value) => (settings.filter.excludeHeadhunter = value),
+    ],
+    ['bossGoldMedalHr', 'filter.excludeGoldHr', (value) => (settings.filter.excludeGoldHr = value)],
+    ['sameCompanyFilter', 'filter.sameCompany', (value) => (settings.filter.sameCompany = value)],
+    ['sameHrFilter', 'filter.sameHr', (value) => (settings.filter.sameHr = value)],
+    [
+      'notification',
+      'delivery.notifications',
+      (value) => (settings.delivery.notifications = value),
+    ],
+    [
+      'greetingVariable',
+      'message.greetingVariables',
+      (value) => (settings.message.greetingVariables = value),
+    ],
+  ]
+  for (const [sourceField, field, assign] of booleanMappings) {
+    const value = legacyToggle(form[sourceField])
+    if (value == null) continue
+    assign(value)
+    migrated(field)
+  }
+
+  const activity = legacyToggle(form.activityFilter)
+  if (activity != null) {
+    settings.filter.maxInactiveDays = activity ? 7 : null
+    migrated('filter.maxInactiveDays')
+  }
+
+  const deliveryLimit = boundedNumber(asRecord(form.deliveryLimit)?.value, 1, 150)
+  if (deliveryLimit != null && Number.isInteger(deliveryLimit)) {
+    settings.delivery.limit = deliveryLimit
+    migrated('delivery.limit')
+  } else if (asRecord(form.deliveryLimit)?.value != null) {
+    review('delivery.limit', '旧投递上限', '数值不在 1 到 150 之间')
+  }
+
+  const numberMappings: Array<[string, string, number, number, (value: number) => void]> = [
+    [
+      'delayDeliveryStarts',
+      'delivery.countdownSeconds',
+      0,
+      30,
+      (value) => (settings.delivery.countdownSeconds = value),
+    ],
+    [
+      'delayDeliveryInterval',
+      'delivery.intervalSeconds',
+      1,
+      120,
+      (value) => (settings.delivery.intervalSeconds = value),
+    ],
+    [
+      'delayDeliveryPageNext',
+      'delivery.pageWaitSeconds',
+      5,
+      300,
+      (value) => (settings.delivery.pageWaitSeconds = value),
+    ],
+    [
+      'delayMessageSending',
+      'message.sendDelaySeconds',
+      0,
+      120,
+      (value) => (settings.message.sendDelaySeconds = value),
+    ],
+  ]
+  for (const [sourceField, field, min, max, assign] of numberMappings) {
+    if (form[sourceField] == null) continue
+    const value = boundedNumber(form[sourceField], min, max)
+    if (value == null) {
+      review(field, '旧操作延时', `数值不在 ${min} 到 ${max} 之间`)
+      continue
+    }
+    assign(value)
+    migrated(field)
+  }
+
+  const amap = asRecord(form.amap)
+  if (amap) {
+    settings.filter.mapEnabled = amap.enable === true
+    settings.filter.map = {
+      apiKey: typeof amap.key === 'string' ? amap.key : '',
+      origin: typeof amap.origins === 'string' ? amap.origins : '',
+      maxStraightKm: positiveNumber(amap.straightDistance),
+      maxDrivingKm: positiveNumber(amap.drivingDistance),
+      maxDrivingMinutes: positiveNumber(amap.drivingDuration),
+      maxWalkingKm: positiveNumber(amap.walkingDistance),
+      maxWalkingMinutes: positiveNumber(amap.walkingDuration),
+    }
+    migrated('filter.map')
+  }
+
+  const greeting = asRecord(form.customGreeting)
+  if (greeting && typeof greeting.value === 'string') {
+    settings.message.customGreetingEnabled = greeting.enable === true
+    settings.message.customGreeting = greeting.value
+    migrated('message.customGreeting')
+  } else if (greeting?.enable === true || Array.isArray(greeting?.value)) {
+    review(
+      'message.customGreeting',
+      '旧图片或多段招呼语',
+      '新版只自动迁移纯文本字符串，原内容已保留在旧配置中',
+    )
+  }
+
+  if (asRecord(form.salaryRange)?.enable === true) {
+    review('filter.salary', '旧薪资区间', '新版改为期望起薪，需要手动确认')
+  }
+  if (asRecord(form.hrPosition)?.enable === true) {
+    review('filter.recruiterTitle', '旧 HR 精确职位', '新版为字面子串规则，不自动改变匹配语义')
+  }
+  if (
+    ['aiFiltering', 'aiGreeting', 'aiReply'].some((field) => asRecord(form[field])?.enable === true)
+  ) {
+    review('ai.filteringModel', '旧 AI 模型与提示词', '新版模型存储结构不同，需要重新确认凭据')
+  }
+  if (hasStoredValues(legacyDedupe.company)) {
+    review('dedupe.company', '旧公司去重记录', '旧版实际保存的是岗位 ID，不写入新公司去重库')
+  }
+  if (hasStoredValues(legacyDedupe.hr)) {
+    review('dedupe.hr', '旧 HR 去重记录', '旧版实际保存的是岗位 ID，不写入新 HR 去重库')
+  }
+
+  const report: LegacyMigrationReport = {
+    version: 1,
+    status: 'pending',
+    sourceKey,
+    sourceKeys,
+    migratedFields,
+    reviewItems,
+    migratedAt: Date.now(),
+  }
+  return { settings, report }
+}
+
+async function prepareLegacyMigration(
+  storage: SettingsStorage,
+): Promise<{ settings: SettingsV2; report: LegacyMigrationReport } | null> {
+  const availableKeys = storage.keys
+    ? await storage.keys()
+    : [...LEGACY_EXACT_KEYS, 'local:web-geek-job-FormData']
+  const sourceKeys = availableKeys.filter(
+    (key) => LEGACY_EXACT_KEYS.has(key) || LEGACY_PREFIXES.some((prefix) => key.startsWith(prefix)),
+  )
+  const preset = await storage.get<unknown>('local:FormDataPrese')
+  const selectedKey =
+    typeof preset === 'string' && preset && preset !== 'default'
+      ? `local:web-geek-job-FormData-${preset}`
+      : 'local:web-geek-job-FormData'
+  const formKeys = [
+    selectedKey,
+    'local:web-geek-job-FormData',
+    ...sourceKeys.filter((key) => LEGACY_PREFIXES.some((prefix) => key.startsWith(prefix))),
+  ].filter((key, index, values) => values.indexOf(key) === index)
+
+  for (const sourceKey of formKeys) {
+    const form = asRecord(await storage.get(sourceKey))
+    if (!form) continue
+    return migrateLegacyForm(form, sourceKey, sourceKeys, {
+      company: await storage.get('local:sameCompany'),
+      hr: await storage.get('local:sameHr'),
+    })
+  }
+  return null
+}
+
+export async function readLegacyMigrationReport(
+  storage: SettingsStorage,
+): Promise<LegacyMigrationReport | null> {
+  const report = await storage.get<LegacyMigrationReport>(LEGACY_MIGRATION_REPORT_KEY)
+  return report?.version === 1 ? report : null
+}
+
 export function createScreeningConfigurationDraft(
   settings: SettingsV2,
 ): ScreeningConfigurationDraft {
@@ -437,18 +730,30 @@ export async function initializeSettings(storage: SettingsStorage): Promise<Sett
   if (existing?.version === 2) {
     const settings = normalizeSettings(existing)
     await storage.set(SETTINGS_V2_KEY, settings)
+    const report = await readLegacyMigrationReport(storage)
+    if (report?.status === 'pending') {
+      await storage.set(LEGACY_MIGRATION_REPORT_KEY, {
+        ...report,
+        status: finalMigrationStatus(report),
+      })
+    }
     return settings
   }
 
-  const keys = storage.keys ? await storage.keys() : [...LEGACY_EXACT_KEYS]
-  const obsolete = keys.filter(
-    (key) => LEGACY_EXACT_KEYS.has(key) || LEGACY_PREFIXES.some((prefix) => key.startsWith(prefix)),
-  )
-  await Promise.all(obsolete.map((key) => storage.remove(key)))
+  const migration = await prepareLegacyMigration(storage)
+  if (!migration) {
+    const settings = createDefaultSettings()
+    await storage.set(SETTINGS_V2_KEY, settings)
+    return settings
+  }
 
-  const settings = createDefaultSettings()
-  await storage.set(SETTINGS_V2_KEY, settings)
-  return settings
+  await storage.set(LEGACY_MIGRATION_REPORT_KEY, migration.report)
+  await storage.set(SETTINGS_V2_KEY, migration.settings)
+  await storage.set(LEGACY_MIGRATION_REPORT_KEY, {
+    ...migration.report,
+    status: finalMigrationStatus(migration.report),
+  })
+  return migration.settings
 }
 
 export type SaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error'

@@ -210,6 +210,98 @@ describe('DeliveryRuntime restoration', () => {
     expect(runtime.phase.value).toBe('delivering')
   })
 
+  it('isolates in-memory state and V4 caches when the active account changes', async () => {
+    const settings = reactive(createDefaultSettings())
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => true),
+      init: async () => {},
+    } as unknown as ReturnType<typeof useSettings>
+    const storage = new MemoryStorage()
+    const jobs = ref([job('boss::job-1')])
+    let activeAccount = 'user-1'
+    const runtime = new DeliveryRuntime({
+      accountId: () => activeAccount,
+      jobs,
+      storage,
+      settingsStore,
+      loadDetails: vi.fn(),
+      postDelivery: vi.fn().mockResolvedValue({ code: 0 }),
+      classifyError: () => 'ordinary',
+    })
+
+    await runtime.handleJobsChanged()
+    await runtime.preScreen()
+    const userOneSnapshot = structuredClone(storage.data.get(SCREENING_KEY))
+
+    jobs.value = [job('boss::job-2')]
+    const userTwoJobs = jobs.value.map(screeningJob)
+    const userTwoBasic = screenBasicJobs('user-2', settings, userTwoJobs)
+    const userTwoAdvanced = await screenAdvancedJobs(userTwoBasic, settings, userTwoJobs, {
+      loadDetails: async () => jobDetails(),
+    })
+    storage.data.set('local:boss-helper:screening:v4:user-2', structuredClone(userTwoAdvanced))
+
+    activeAccount = 'user-2'
+    await runtime.handleJobsChanged()
+
+    expect(runtime.screening.value).toMatchObject({
+      accountId: 'user-2',
+      results: { 'boss::job-2': 'pass' },
+    })
+    expect(runtime.phase.value).toBe('ready')
+    expect(storage.data.get(SCREENING_KEY)).toEqual(userOneSnapshot)
+    expect(storage.data.get('local:boss-helper:screening:v4:user-2')).toEqual(userTwoAdvanced)
+  })
+
+  it('finishes an in-flight request under its original account without running cross-account callbacks', async () => {
+    const settings = reactive(createDefaultSettings())
+    settings.delivery.countdownSeconds = 0
+    settings.delivery.intervalSeconds = 0
+    const settingsStore = {
+      settings,
+      initialized: ref(true),
+      canScreen: computed(() => true),
+      init: async () => {},
+    } as unknown as ReturnType<typeof useSettings>
+    const storage = new MemoryStorage()
+    const pendingPost = deferred<{ code: number }>()
+    const postDelivery = vi.fn(() => pendingPost.promise)
+    const onSuccess = vi.fn()
+    let activeAccount = 'user-1'
+    const runtime = new DeliveryRuntime({
+      accountId: () => activeAccount,
+      jobs: ref([job('boss::job-1')]),
+      storage,
+      settingsStore,
+      loadDetails: vi.fn(),
+      postDelivery,
+      classifyError: () => 'ordinary',
+      onSuccess,
+    })
+
+    await runtime.handleJobsChanged()
+    await runtime.preScreen()
+    runtime.requestDelivery()
+    runtime.confirmDelivery()
+    await vi.waitFor(() => expect(postDelivery).toHaveBeenCalledOnce())
+
+    activeAccount = 'user-2'
+    await runtime.handleJobsChanged()
+    pendingPost.resolve({ code: 0 })
+
+    await vi.waitFor(() => expect(runtime.phase.value).toBe('idle'))
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(storage.data.get('local:boss-helper:dedupe:company:v2')).toEqual({
+      'user-1': ['brand-job-1'],
+    })
+    expect(storage.data.get('local:boss-helper:dedupe:hr:v2')).toEqual({
+      'user-1': ['boss-job-1'],
+    })
+    expect(storage.data.has('local:boss-helper:delivery-session:v4:user-2')).toBe(false)
+  })
+
   it('discards V2/V3 task caches and creates V4 state only after explicit screening', async () => {
     const settings = reactive(createDefaultSettings())
     const settingsStore = {

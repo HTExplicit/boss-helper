@@ -17,6 +17,8 @@ export type DeliveryFailureKind = 'ordinary' | 'quota' | 'rate-limit' | 'unknown
 
 export interface DeliverySessionSnapshot {
   sessionId: string
+  /** Optional for compatibility with V4 snapshots created before account binding was added. */
+  accountId?: string
   screeningFingerprint: string
   phase: DeliveryPhase
   jobKeys: string[]
@@ -69,6 +71,7 @@ export class DeliverySession {
     const phase: DeliveryPhase = invalid ? 'error' : jobKeys.length === 0 ? 'completed' : 'ready'
     const snapshot: DeliverySessionSnapshot = {
       sessionId: id(),
+      accountId: screening.accountId,
       screeningFingerprint: `${screening.configFingerprint}:${screening.jobFingerprint}`,
       phase,
       jobKeys,
@@ -94,6 +97,10 @@ export class DeliverySession {
 
   continueWith(screening: ScreeningSnapshot, maxJobs = Number.POSITIVE_INFINITY): number {
     this.assertPhaseOneOf('completed', 'reviewing')
+    if (this.snapshot.accountId && this.snapshot.accountId !== screening.accountId) {
+      throw new Error('投递会话与筛选结果不属于同一账号')
+    }
+    this.snapshot.accountId = screening.accountId
     if (screening.stage !== 'advanced' || screening.configurationErrors.length > 0) {
       throw new Error('筛选结果未完成或配置无效')
     }

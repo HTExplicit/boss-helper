@@ -95,6 +95,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BossJobData, {}>
   private geekPromise: Promise<GeekChatClientManager> | null = null
   private routeHookInstalled = false
   private activeSourcePath: string | null = null
+  private activeAccountId: string | null = null
 
   constructor() {
     const jobList = ref<JobData[]>([])
@@ -124,11 +125,11 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BossJobData, {}>
         }
         const detail = data.rawData.detail
         return {
-          jobDescription: job.jobDescription,
-          fullAddress: job.address ?? '',
-          recruiterTitle: job.boss.title,
+          jobDescription: typeof job.jobDescription === 'string' ? job.jobDescription : '',
+          fullAddress: typeof job.address === 'string' ? job.address : '',
+          recruiterTitle: typeof job.boss.title === 'string' ? job.boss.title : '',
           activeTime: job.activeTime,
-          isGoldHr: detail.bossInfo.avatarStickerUrl.includes(
+          isGoldHr: String(detail.bossInfo.avatarStickerUrl ?? '').includes(
             '492b4ca74ee6ee7bfecf8d0d363780c68ad8b582857d894c8eae833b21840fb6',
           ),
         }
@@ -372,6 +373,18 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BossJobData, {}>
     void this.onMount(normalized)
   }
 
+  private handleObservedAccount(accountId: string, path: string): boolean {
+    if (!accountId) return false
+    if (this.activeAccountId == null) {
+      this.activeAccountId = accountId
+      return false
+    }
+    if (this.activeAccountId === accountId) return false
+    this.activeAccountId = accountId
+    void this.onMount(path)
+    return true
+  }
+
   private isSupportedRoute(path: string): boolean {
     return path.includes('/web/geek/job-recommend') || path.includes('/web/geek/jobs')
   }
@@ -460,12 +473,20 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BossJobData, {}>
 
     job.rawData.detail = detail
     const targetJob = job.jobData
-    targetJob.activeTime = detail.brandComInfo.activeTime
-    targetJob.activeTimeStr = detail.bossInfo.activeTimeDesc
-    targetJob.jobDescription = detail.jobInfo.postDescription
-    targetJob.city = detail.jobInfo.locationName
-    targetJob.address = detail.jobInfo.address
-    targetJob.addressCoords = [detail.jobInfo.longitude, detail.jobInfo.latitude]
+    targetJob.activeTime = Number.isFinite(detail.brandComInfo.activeTime)
+      ? detail.brandComInfo.activeTime
+      : undefined
+    targetJob.activeTimeStr =
+      typeof detail.bossInfo.activeTimeDesc === 'string' ? detail.bossInfo.activeTimeDesc : ''
+    targetJob.jobDescription =
+      typeof detail.jobInfo.postDescription === 'string' ? detail.jobInfo.postDescription : ''
+    targetJob.city =
+      typeof detail.jobInfo.locationName === 'string' ? detail.jobInfo.locationName : ''
+    targetJob.address = typeof detail.jobInfo.address === 'string' ? detail.jobInfo.address : ''
+    targetJob.addressCoords =
+      Number.isFinite(detail.jobInfo.longitude) && Number.isFinite(detail.jobInfo.latitude)
+        ? [detail.jobInfo.longitude, detail.jobInfo.latitude]
+        : undefined
     targetJob.boss = {
       ...targetJob.boss,
       isOnline: detail.bossInfo.bossOnline,
@@ -508,6 +529,9 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BossJobData, {}>
       this._jobList,
       (items) => {
         if (generation !== this.sourceGeneration) return
+        if (this.handleObservedAccount(window._PAGE.encryptUserId ?? '', location.pathname)) {
+          return
+        }
         const activeKeys = new Set<string>()
         this.jobList.value = items.map((item) => {
           const job = convertBossJob(item)

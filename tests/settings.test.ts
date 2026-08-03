@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  LEGACY_MIGRATION_REPORT_KEY,
   SETTINGS_V2_KEY,
   SerialSettingsWriter,
   clearSettingsData,
@@ -33,30 +34,147 @@ class MemoryStorage implements SettingsStorage {
 }
 
 describe('initializeSettings', () => {
-  it('resets obsolete V1 data once and preserves delivery statistics', async () => {
+  it('migrates compatible legacy settings, preserves source data and reports manual review', async () => {
     const storage = new MemoryStorage()
-    const obsoleteKeys = [
-      'local:web-geek-job-FormData',
-      'local:web-geek-job-FormData-work',
-      'local:FormDataPrese',
-      'local:FormDataPreses',
-      'sync:appearance-conf',
-      'sync:conf-model',
-      'local:pipeline-cache',
-      'local:sameCompany',
-      'local:sameHr',
-    ]
-    obsoleteKeys.forEach((key) => storage.data.set(key, { old: true }))
+    const legacyKey = 'local:web-geek-job-FormData-work'
+    storage.data.set('local:FormDataPrese', 'work')
+    storage.data.set(legacyKey, {
+      jobTitle: { enable: true, include: false, value: [' 电 ', '设备', '销售', '电'] },
+      jobContent: { enable: true, include: false, value: ['光电', '车'] },
+      company: { enable: true, include: false, value: ['外包'] },
+      companySizeRange: { enable: true, value: [20, 500, true] },
+      jobAddress: { enable: true, include: true, value: ['南山'] },
+      goldHunterFilter: { value: true },
+      bossGoldMedalHr: { value: true },
+      activityFilter: { value: true },
+      sameCompanyFilter: { value: true },
+      sameHrFilter: { value: true },
+      notification: { value: false },
+      deliveryLimit: { value: 80 },
+      delayDeliveryStarts: 4,
+      delayDeliveryInterval: 8,
+      delayDeliveryPageNext: 45,
+      delayMessageSending: 6,
+      amap: {
+        enable: true,
+        key: 'map-key',
+        origins: '113.9,22.5',
+        straightDistance: 12,
+        drivingDistance: 15,
+        drivingDuration: 30,
+        walkingDistance: 0,
+        walkingDuration: 0,
+      },
+      salaryRange: { enable: true, value: [8, 13, false] },
+      hrPosition: { enable: true, include: true, value: ['经理'] },
+      customGreeting: { enable: true, value: [{ type: 'image', image: 'legacy-image' }] },
+      aiFiltering: { enable: true, model: 'legacy-model', prompt: [] },
+    })
+    storage.data.set('local:sameCompany', { user: ['boss::job-1'] })
+    storage.data.set('local:sameHr', { user: ['boss::job-1'] })
     storage.data.set('local:web-geek-job-Today', { success: 3 })
     storage.data.set('local:web-geek-job-Statistics', [{ success: 9 }])
 
     const settings = await initializeSettings(storage)
 
-    expect(settings).toEqual(createDefaultSettings())
+    expect(settings.filter.jobTitle).toEqual({
+      enabled: true,
+      mode: 'exclude',
+      match: 'any',
+      keywords: ['电', '设备', '销售'],
+    })
+    expect(settings.filter.jobDescription).toMatchObject({
+      enabled: true,
+      mode: 'exclude',
+      keywords: ['光电', '车'],
+    })
+    expect(settings.filter.company).toMatchObject({ enabled: true, keywords: ['外包'] })
+    expect(settings.filter.companySize).toEqual({ enabled: true, min: 20, max: 500 })
+    expect(settings.filter.fullAddress).toMatchObject({
+      enabled: true,
+      mode: 'include',
+      keywords: ['南山'],
+    })
+    expect(settings.filter).toMatchObject({
+      excludeHeadhunter: true,
+      excludeGoldHr: true,
+      maxInactiveDays: 7,
+      sameCompany: true,
+      sameHr: true,
+      mapEnabled: true,
+    })
+    expect(settings.filter.map).toEqual({
+      apiKey: 'map-key',
+      origin: '113.9,22.5',
+      maxStraightKm: 12,
+      maxDrivingKm: 15,
+      maxDrivingMinutes: 30,
+      maxWalkingKm: null,
+      maxWalkingMinutes: null,
+    })
+    expect(settings.delivery).toMatchObject({
+      limit: 80,
+      countdownSeconds: 4,
+      intervalSeconds: 8,
+      pageWaitSeconds: 45,
+      notifications: false,
+    })
+    expect(settings.message.sendDelaySeconds).toBe(6)
     expect(storage.data.get(SETTINGS_V2_KEY)).toEqual(settings)
-    obsoleteKeys.forEach((key) => expect(storage.data.has(key)).toBe(false))
+    expect(storage.data.get(legacyKey)).toBeDefined()
+    expect(storage.data.get('local:sameCompany')).toBeDefined()
+    expect(storage.data.get('local:sameHr')).toBeDefined()
+    expect(storage.data.get(LEGACY_MIGRATION_REPORT_KEY)).toMatchObject({
+      version: 1,
+      status: 'review-required',
+      sourceKey: legacyKey,
+      reviewItems: expect.arrayContaining([
+        expect.objectContaining({ field: 'filter.salary' }),
+        expect.objectContaining({ field: 'filter.recruiterTitle' }),
+        expect.objectContaining({ field: 'message.customGreeting' }),
+        expect.objectContaining({ field: 'ai.filteringModel' }),
+        expect.objectContaining({ field: 'dedupe.company' }),
+        expect.objectContaining({ field: 'dedupe.hr' }),
+      ]),
+    })
     expect(storage.data.get('local:web-geek-job-Today')).toEqual({ success: 3 })
     expect(storage.data.get('local:web-geek-job-Statistics')).toEqual([{ success: 9 }])
+  })
+
+  it('does not reapply legacy values after the V2 document has been created', async () => {
+    const storage = new MemoryStorage()
+    storage.data.set('local:web-geek-job-FormData', {
+      jobTitle: { enable: true, include: false, value: ['销售'] },
+    })
+
+    const first = await initializeSettings(storage)
+    first.filter.jobTitle.keywords = ['用户后续修改']
+    await storage.set(SETTINGS_V2_KEY, first)
+    const second = await initializeSettings(storage)
+
+    expect(second.filter.jobTitle.keywords).toEqual(['用户后续修改'])
+    expect(storage.data.get('local:web-geek-job-FormData')).toBeDefined()
+  })
+
+  it('finalizes an interrupted migration report without overwriting V2 settings', async () => {
+    const storage = new MemoryStorage()
+    const existing = createDefaultSettings()
+    existing.delivery.limit = 66
+    storage.data.set(SETTINGS_V2_KEY, existing)
+    storage.data.set(LEGACY_MIGRATION_REPORT_KEY, {
+      version: 1,
+      status: 'pending',
+      sourceKey: 'local:web-geek-job-FormData',
+      sourceKeys: ['local:web-geek-job-FormData'],
+      migratedFields: ['delivery.limit'],
+      reviewItems: [],
+      migratedAt: 1,
+    })
+
+    const settings = await initializeSettings(storage)
+
+    expect(settings.delivery.limit).toBe(66)
+    expect(storage.data.get(LEGACY_MIGRATION_REPORT_KEY)).toMatchObject({ status: 'migrated' })
   })
 
   it('keeps an existing V2 configuration', async () => {

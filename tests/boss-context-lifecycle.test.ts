@@ -114,6 +114,23 @@ describe('Boss job detail lifecycle', () => {
     })
   })
 
+  it('normalizes missing response strings instead of leaking undefined into screening data', async () => {
+    const { ctx, jobData } = createContext()
+    const detail = jobDetail() as any
+    detail.jobInfo.postDescription = undefined
+    detail.jobInfo.locationName = undefined
+    detail.jobInfo.address = undefined
+    detail.jobInfo.longitude = undefined
+    detail.jobInfo.latitude = undefined
+    detail.bossInfo.avatarStickerUrl = undefined
+    getJobDetailMock.mockResolvedValue(detail)
+
+    await ctx.onJobCardClick('boss::job-1')
+
+    expect(jobData).toMatchObject({ jobDescription: '', address: '' })
+    expect(jobData.addressCoords).toBeUndefined()
+  })
+
   it('serializes different detail requests and keeps at least a 2.5 second start interval', async () => {
     vi.useFakeTimers()
     const { ctx } = createContext()
@@ -170,5 +187,16 @@ describe('Boss route observation', () => {
     routeHook({ path: '/web/geek/job-recommend' })
     expect(ctx.onMount).toHaveBeenCalledOnce()
     expect(ctx.onMount).toHaveBeenCalledWith('/web/geek/job-recommend')
+  })
+
+  it('rebinds the source when the account changes on the same route', () => {
+    const ctx = Object.create(BossHelperCtx.prototype) as any
+    ctx.activeAccountId = 'user-1'
+    ctx.onMount = vi.fn().mockResolvedValue(undefined)
+
+    expect(ctx.handleObservedAccount('user-1', '/web/geek/jobs')).toBe(false)
+    expect(ctx.handleObservedAccount('user-2', '/web/geek/jobs')).toBe(true)
+    expect(ctx.onMount).toHaveBeenCalledOnce()
+    expect(ctx.onMount).toHaveBeenCalledWith('/web/geek/jobs')
   })
 })

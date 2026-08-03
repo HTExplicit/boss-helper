@@ -106,7 +106,7 @@ export class DeliveryRuntime {
 
   private session: DeliverySession | null = null
   private countdownTimer: ReturnType<typeof setInterval> | null = null
-  private restored = false
+  private restoredAccountId: string | null = null
   private lastSessionPhase: DeliveryPhase | null = null
   private deliveryRequestInFlight = false
   private pendingPauseReason: string | null = null
@@ -294,14 +294,41 @@ export class DeliveryRuntime {
 
   async handleJobsChanged(): Promise<void> {
     await this.adapter.settingsStore.init()
-    if (!this.restored) {
-      this.restored = true
-      await this.restore()
+    const accountId = this.adapter.accountId()
+    if (this.restoredAccountId !== accountId) {
+      if (this.deliveryRequestInFlight) {
+        this.pendingTerminationReason = '账号已切换，旧账号任务已终止'
+        this.continuationCancelled = true
+        this.screeningOperationGeneration += 1
+        return
+      }
+      await this.switchAccount(accountId)
     }
     this.screeningOperationGeneration += 1
     if (this.phase.value === 'delivering' || this.phase.value === 'countdown') {
       this.pauseForInvalidation()
     }
+  }
+
+  private async switchAccount(accountId: string): Promise<void> {
+    await Promise.all([this.screeningPersistence, this.sessionPersistence])
+    this.clearCountdown()
+    this.persistenceGeneration += 1
+    this.screeningOperationGeneration += 1
+    this.screeningCancellationRequested = false
+    this.continuationCancelled = true
+    this.continuationInvalidated = false
+    this.pendingPauseReason = null
+    this.pendingTerminationReason = null
+    this.session = null
+    this.screening.value = null
+    this.sessionSnapshot.value = null
+    this.confirmationOpen.value = false
+    this.phase.value = 'idle'
+    this.error.value = null
+    this.lastSessionPhase = null
+    this.restoredAccountId = accountId
+    await this.restore(accountId)
   }
 
   async refreshBasic(): Promise<ScreeningSnapshot> {
@@ -798,9 +825,10 @@ export class DeliveryRuntime {
           if (this.session.snapshot.phase !== 'delivering') break
 
           let deliveryError: unknown = null
+          const requestAccountId = this.restoredAccountId ?? this.adapter.accountId()
           this.deliveryRequestInFlight = true
           try {
-            await deliverJobOnce(job, this.adapter.accountId(), this.adapter.storage, () =>
+            await deliverJobOnce(job, requestAccountId, this.adapter.storage, () =>
               this.adapter.postDelivery(job),
             )
             this.session.recordSuccess()
@@ -816,6 +844,12 @@ export class DeliveryRuntime {
           if (!this.clearRequested) {
             this.syncSession({ deferCompletion: this.shouldDeferCompletion() })
             await this.persistSession()
+          }
+
+          const currentAccountId = this.adapter.accountId()
+          if (currentAccountId !== requestAccountId) {
+            await this.switchAccount(currentAccountId)
+            break
           }
 
           if (deliveryError == null) {
@@ -890,16 +924,15 @@ export class DeliveryRuntime {
     void this.persistSession()
   }
 
-  private screeningKey(): string {
-    return `local:boss-helper:screening:v4:${this.adapter.accountId()}`
+  private screeningKey(accountId = this.adapter.accountId()): string {
+    return `local:boss-helper:screening:v4:${accountId}`
   }
 
-  private sessionKey(): string {
-    return `local:boss-helper:delivery-session:v4:${this.adapter.accountId()}`
+  private sessionKey(accountId = this.adapter.accountId()): string {
+    return `local:boss-helper:delivery-session:v4:${accountId}`
   }
 
-  private legacyCacheKeys(): string[] {
-    const accountId = this.adapter.accountId()
+  private legacyCacheKeys(accountId = this.adapter.accountId()): string[] {
     return [
       `local:boss-helper:screening:v2:${accountId}`,
       `local:boss-helper:delivery-session:v2:${accountId}`,
@@ -911,8 +944,8 @@ export class DeliveryRuntime {
   private async persistScreening(operationGeneration?: number): Promise<void> {
     if (!this.screening.value || this.clearRequested) return
     const generation = this.persistenceGeneration
-    const key = this.screeningKey()
     const snapshot = clone(this.screening.value)
+    const key = this.screeningKey(snapshot.accountId)
     const write = this.screeningPersistence.then(async () => {
       if (
         generation !== this.persistenceGeneration ||
@@ -937,8 +970,14 @@ export class DeliveryRuntime {
   private async persistSession(): Promise<void> {
     if (!this.sessionSnapshot.value || this.clearRequested) return
     const generation = this.persistenceGeneration
-    const key = this.sessionKey()
     const snapshot = clone(this.sessionSnapshot.value)
+    const accountId =
+      snapshot.accountId ??
+      this.screening.value?.accountId ??
+      this.restoredAccountId ??
+      this.adapter.accountId()
+    snapshot.accountId = accountId
+    const key = this.sessionKey(accountId)
     const write = this.sessionPersistence.then(async () => {
       if (generation !== this.persistenceGeneration || this.clearRequested) return
       await this.adapter.storage.set(key, snapshot)
@@ -950,15 +989,19 @@ export class DeliveryRuntime {
     return write
   }
 
-  private async restore(): Promise<void> {
-    await Promise.all(this.legacyCacheKeys().map((key) => this.adapter.storage.remove(key)))
+  private async restore(accountId: string): Promise<void> {
+    await Promise.all(
+      this.legacyCacheKeys(accountId).map((key) => this.adapter.storage.remove(key)),
+    )
     const jobs = this.jobs()
-    const storedScreening = await this.adapter.storage.get<ScreeningSnapshot>(this.screeningKey())
+    const storedScreening = await this.adapter.storage.get<ScreeningSnapshot>(
+      this.screeningKey(accountId),
+    )
     if (
       storedScreening &&
       isScreeningSnapshotCurrent(
         storedScreening,
-        this.adapter.accountId(),
+        accountId,
         this.adapter.settingsStore.settings,
         jobs,
       )
@@ -968,15 +1011,18 @@ export class DeliveryRuntime {
       this.phase.value = storedScreening.stage === 'advanced' ? 'ready' : 'idle'
     }
 
-    const storedSession = await this.adapter.storage.get<DeliverySessionSnapshot>(this.sessionKey())
+    const storedSession = await this.adapter.storage.get<DeliverySessionSnapshot>(
+      this.sessionKey(accountId),
+    )
     if (
       storedSession &&
+      (!storedSession.accountId || storedSession.accountId === accountId) &&
       storedScreening?.stage === 'advanced' &&
       storedSession.screeningFingerprint ===
         `${storedScreening.configFingerprint}:${storedScreening.jobFingerprint}`
     ) {
       this.session = DeliverySession.restore(
-        storedSession,
+        { ...storedSession, accountId },
         this.adapter.settingsStore.settings.delivery.maxConsecutiveFailures,
       )
       this.sessionSnapshot.value = clone(this.session.snapshot)

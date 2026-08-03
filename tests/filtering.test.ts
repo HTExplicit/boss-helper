@@ -103,6 +103,21 @@ describe('evaluateKeywordRule', () => {
     })
   })
 
+  it.each([
+    { keyword: 'C++', text: 'C++ 开发工程师' },
+    { keyword: '[Go]', text: '平台 [Go] 工程师' },
+    { keyword: '.', text: 'Node.js 工程师' },
+    { keyword: '电', text: '设备电气销售经理' },
+  ])('treats the exclusion keyword $keyword as a literal substring', ({ keyword, text }) => {
+    expect(
+      evaluateKeywordRule(
+        'job-title',
+        { enabled: true, mode: 'exclude', match: 'any', keywords: [keyword] },
+        [text],
+      ),
+    ).toMatchObject({ result: 'exclude', reason: '岗位名命中排除条件' })
+  })
+
   it('captures the actual value and hard-rule expectation with the decision', () => {
     expect(
       evaluateKeywordRule(
@@ -512,6 +527,55 @@ describe('screenBasicJobs', () => {
 })
 
 describe('screenAdvancedJobs', () => {
+  it('excludes a job when the loaded description contains any literal exclusion keyword', async () => {
+    const settings = createDefaultSettings()
+    settings.filter.jobDescription = {
+      enabled: true,
+      mode: 'exclude',
+      match: 'any',
+      keywords: ['光电', '车'],
+    }
+    const jobs = [createJob()]
+    const basic = screenBasicJobs('user-1', settings, jobs)
+
+    const snapshot = await screenAdvancedJobs(basic, settings, jobs, {
+      loadDetails: async () => ({
+        jobDescription: '负责光电设备研发与调试',
+        fullAddress: '深圳市南山区',
+        recruiterTitle: '技术负责人',
+        activeTime: Date.now(),
+        isGoldHr: false,
+      }),
+    })
+
+    expect(snapshot.results['boss::job-1']).toBe('exclude')
+    expect(
+      snapshot.decisions['boss::job-1'].find((item) => item.ruleId === 'job-description'),
+    ).toMatchObject({ result: 'exclude', reason: '岗位详情命中排除条件' })
+  })
+
+  it('sends a missing runtime description field to review instead of throwing', async () => {
+    const settings = createDefaultSettings()
+    settings.filter.jobDescription.enabled = true
+    settings.filter.jobDescription.keywords = ['销售']
+    const jobs = [createJob()]
+    const basic = screenBasicJobs('user-1', settings, jobs)
+
+    const snapshot = await screenAdvancedJobs(basic, settings, jobs, {
+      loadDetails: async () => ({
+        jobDescription: undefined as unknown as string,
+        fullAddress: '',
+        recruiterTitle: '',
+        isGoldHr: false,
+      }),
+    })
+
+    expect(snapshot.results['boss::job-1']).toBe('review')
+    expect(
+      snapshot.decisions['boss::job-1'].find((item) => item.ruleId === 'job-description'),
+    ).toMatchObject({ result: 'review', reason: '岗位详情字段缺失' })
+  })
+
   it('checks unified direction exclusions against the loaded job description', async () => {
     const settings = createDefaultSettings()
     settings.filter.direction = {

@@ -228,25 +228,29 @@ function forJob(value: FilterDecision, jobKey: string): FilterDecision {
 export function evaluateKeywordRule(
   ruleId: FilterRuleId,
   rule: KeywordRule,
-  values: string[],
+  values: readonly unknown[],
 ): FilterDecision {
   const ruleName = FILTER_RULES[ruleId].label
   if (!rule.enabled) {
     return decision(ruleId, 'pass', `${ruleName}未启用`)
   }
 
-  const keywords = rule.keywords.map((value) => value.trim().toLocaleLowerCase()).filter(Boolean)
+  const keywords = rule.keywords
+    .map((value) => (typeof value === 'string' ? value.trim().toLocaleLowerCase() : ''))
+    .filter(Boolean)
   if (keywords.length === 0) {
     return decision(ruleId, 'error', `${ruleName}已启用，但关键词为空`)
   }
 
-  const actualValues = values.map((value) => value.trim()).filter(Boolean)
+  const actualValues = values
+    .map((value) => (typeof value === 'string' ? value.trim() : ''))
+    .filter(Boolean)
   const evidence = {
     actualValue: actualValues.join('、') || '空值',
     expectedValue: `${rule.mode === 'include' ? '包含' : '排除'}${
       rule.match === 'all' ? '全部' : '任一'
     }关键词：${rule.keywords
-      .map((value) => value.trim())
+      .map((value) => (typeof value === 'string' ? value.trim() : ''))
       .filter(Boolean)
       .join('、')}`,
   }

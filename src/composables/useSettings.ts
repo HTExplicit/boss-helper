@@ -10,9 +10,11 @@ import {
   initializeSettings,
   mergeScreeningConfigurationDraft,
   normalizeSettings,
+  readLegacyMigrationReport,
   redactSettingsForExport,
   validateOperationalSettingsIssues,
   type SaveState,
+  type LegacyMigrationReport,
   type SettingsDataCategory,
   type SettingsStorage,
   type SettingsV2,
@@ -37,6 +39,7 @@ const storage: SettingsStorage = {
 
 const settings = reactive<SettingsV2>(createDefaultSettings())
 const initialized = ref(false)
+const legacyMigrationReport = ref<LegacyMigrationReport | null>(null)
 const isApplyingStoredSettings = ref(false)
 const saveState = reactive<SaveState>({
   status: 'idle',
@@ -119,6 +122,7 @@ const canScreen = computed(() => initialized.value)
 async function init(): Promise<void> {
   if (initialized.value) return
   const stored = await initializeSettings(storage)
+  legacyMigrationReport.value = await readLegacyMigrationReport(storage)
   isApplyingStoredSettings.value = true
   Object.assign(settings, clone(stored))
   previous = clone(settings)
@@ -169,6 +173,7 @@ export function useSettings() {
   return {
     settings,
     initialized,
+    legacyMigrationReport,
     saveState,
     filterValidationErrors,
     operationalValidationErrors,

@@ -461,6 +461,35 @@ async function confirmDataAction(): Promise<void> {
             </div>
           </header>
           <div class="bh-section__body bh-stack">
+            <div
+              v-if="settingsStore.legacyMigrationReport.value"
+              class="bh-notice bh-stack"
+              data-state="review"
+              data-testid="legacy-migration-report"
+              role="status"
+            >
+              <div class="bh-cluster">
+                <UIcon name="i-lucide-history" aria-hidden="true" />
+                <strong>
+                  已迁移
+                  {{ settingsStore.legacyMigrationReport.value.migratedFields.length }}
+                  项兼容配置
+                </strong>
+              </div>
+              <p class="bh-muted">原始旧版配置仍保留，不会被自动删除。</p>
+              <template v-if="settingsStore.legacyMigrationReport.value.reviewItems.length">
+                <strong>需要手动确认</strong>
+                <ul class="bh-stack">
+                  <li
+                    v-for="item in settingsStore.legacyMigrationReport.value.reviewItems"
+                    :key="item.field"
+                  >
+                    <strong>{{ item.label }}</strong
+                    >：{{ item.reason }}
+                  </li>
+                </ul>
+              </template>
+            </div>
             <USwitch v-model="settings.data.includeSensitiveExport" label="导出时包含 API Key" />
             <div class="bh-cluster">
               <UButton
