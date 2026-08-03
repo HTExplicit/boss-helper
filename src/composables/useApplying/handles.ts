@@ -1,6 +1,6 @@
 import { counter } from '@/message'
 import { renderTemplate } from '@/utils/ai'
-import { HelperContext } from '~/composables/useHelper'
+import { HelperContext, JobData } from '~/composables/useHelper'
 
 import { sameCompanyKey, sameHrKey } from '../../entrypoints/boss/requests'
 import { defineTaskHandler, JobStatus, TaskContext, TaskResult } from './type'
@@ -71,6 +71,47 @@ export const taskResult = {
   }),
 }
 
+export function findMatchingKeyword(
+  text: unknown,
+  keywords: readonly string[],
+): string | undefined {
+  if (typeof text !== 'string') return
+  const normalizedText = text.toLowerCase()
+  for (const value of keywords) {
+    const keyword = value.trim()
+    if (keyword && normalizedText.includes(keyword.toLowerCase())) {
+      return keyword
+    }
+  }
+}
+
+export function getCompanyDedupeId(jobData: JobData): string {
+  return jobData.brand.link?.trim() || jobData.brand.name.trim()
+}
+
+export function getHrDedupeId(jobData: JobData): string {
+  return jobData.boss.link?.trim() || `${jobData.brand.name}:${jobData.boss.name}`.trim()
+}
+
+const dedupeIdSets = new Map<string, Set<string>>()
+
+function getDedupeScope(key: string, uid: string): string {
+  return `${key}:${uid}`
+}
+
+export async function rememberDedupeId(key: string, uid: string, id: string): Promise<void> {
+  if (!id) return
+  const data = await counter.storageGet<Record<string, string[]>>(key, {})
+  const scope = getDedupeScope(key, uid)
+  const ids = dedupeIdSets.get(scope) ?? new Set(data[uid] ?? [])
+  ids.add(id)
+  dedupeIdSets.set(scope, ids)
+  await counter.storageSet(key, {
+    ...data,
+    [uid]: Array.from(ids),
+  })
+}
+
 export class TaskRegistry<C extends HelperContext<C, T, S>, T, S = {}> {
   SameCompanyFilter = defineTaskHandler<C, T, S>(
     '重复沟通-相同公司',
@@ -83,24 +124,13 @@ export class TaskRegistry<C extends HelperContext<C, T, S>, T, S = {}> {
       for (const id of data[ctx.helper.uid] ?? []) {
         someSet.add(id)
       }
+      dedupeIdSets.set(getDedupeScope(sameCompanyKey, ctx.helper.uid), someSet)
       return {
         fn: async (_, { jobData: data }) => {
-          if (someSet.has(data.key)) {
+          if (someSet.has(getCompanyDedupeId(data))) {
             return taskResult.skip('相同公司已投递')
           }
         },
-        after: [
-          async (ctx, { jobData: data }) => {
-            someSet.add(data.key)
-            if (someSet.size % 3 === 0) {
-              const oldData = await counter.storageGet<Record<string, string[]>>(sameCompanyKey, {})
-              await counter.storageSet(sameCompanyKey, {
-                ...oldData,
-                [ctx.helper.uid]: Array.from(someSet ?? []),
-              })
-            }
-          },
-        ],
       }
     },
     { label: '相同公司' },
@@ -117,25 +147,14 @@ export class TaskRegistry<C extends HelperContext<C, T, S>, T, S = {}> {
       for (const id of data[ctx.helper.uid] ?? []) {
         someSet.add(id)
       }
+      dedupeIdSets.set(getDedupeScope(sameHrKey, ctx.helper.uid), someSet)
 
       return {
         fn: async (_, { jobData: data }) => {
-          if (data.key != null && someSet.has(data.key)) {
+          if (someSet.has(getHrDedupeId(data))) {
             return taskResult.skip('相同hr已投递')
           }
         },
-        after: [
-          async (ctx, { jobData: data }) => {
-            someSet.add(data.key)
-            if (someSet.size % 3 === 0) {
-              const oldData = await counter.storageGet<Record<string, string[]>>(sameHrKey, {})
-              await counter.storageSet(sameHrKey, {
-                ...oldData,
-                [ctx.helper.uid]: Array.from(someSet ?? []),
-              })
-            }
-          },
-        ],
       }
     },
     { label: '相同HR' },
@@ -146,17 +165,16 @@ export class TaskRegistry<C extends HelperContext<C, T, S>, T, S = {}> {
       return
     }
     return async (_ctx, { jobData: data }) => {
-      const text = data.jobName.toLowerCase()
+      const text = typeof data.jobName === 'string' ? data.jobName.trim() : ''
       if (!text) return taskResult.skip('岗位名为空')
-      for (const x of ctx.helper.conf.formData.jobTitle.value) {
-        if (text.includes(x.toLowerCase())) {
-          if (ctx.helper.conf.formData.jobTitle.include) {
-            return
-          }
-          return {
-            isSkip: true,
-            reason: `岗位名含有排除关键词 [${x}]`,
-          }
+      const keyword = findMatchingKeyword(text, ctx.helper.conf.formData.jobTitle.value)
+      if (keyword) {
+        if (ctx.helper.conf.formData.jobTitle.include) {
+          return
+        }
+        return {
+          isSkip: true,
+          reason: `岗位名含有排除关键词 [${keyword}]`,
         }
       }
       if (ctx.helper.conf.formData.jobTitle.include) {
@@ -248,20 +266,20 @@ export class TaskRegistry<C extends HelperContext<C, T, S>, T, S = {}> {
       return
     }
     return async (ctx, { jobData }) => {
-      const content = jobData.jobDescription.toLowerCase()
-      for (const x of ctx.helper.conf.formData.jobContent.value) {
-        if (!x) {
-          continue
+      if (typeof jobData.jobDescription !== 'string' || !jobData.jobDescription.trim()) {
+        return taskResult.skip('工作内容为空，无法可靠筛选')
+      }
+      const keyword = findMatchingKeyword(
+        jobData.jobDescription,
+        ctx.helper.conf.formData.jobContent.value,
+      )
+      if (keyword) {
+        if (ctx.helper.conf.formData.jobContent.include) {
+          return
         }
-        const re = new RegExp(`(?<!(不|无).{0,5})${x.toLowerCase()}(?!系统|软件|工具|服务)`)
-        if (content != null && re.test(content)) {
-          if (ctx.helper.conf.formData.jobContent.include) {
-            return
-          }
-          return {
-            isSkip: true,
-            reason: `工作内容含有排除关键词 [${x}]`,
-          }
+        return {
+          isSkip: true,
+          reason: `工作内容含有排除关键词 [${keyword}]`,
         }
       }
       if (ctx.helper.conf.formData.jobContent.include) {

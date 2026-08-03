@@ -53,18 +53,16 @@ export function useHookVueData<T = any>(
       }, 20000)
     })
 
-    data.value = jobVue[key]
-    update?.(toValue(jobVue[key] as T))
-    // eslint-disable-next-line no-restricted-properties
-    const originalSet = jobVue.__lookupSetter__(key)
-    // eslint-disable-next-line accessor-pairs
-    Object.defineProperty(jobVue, key, {
-      set(val: T) {
-        data.value = val
-        update?.(val)
-        originalSet.call(this, val)
-      },
-    })
+    const sync = (val: T) => {
+      data.value = val
+      update?.(toValue(val))
+    }
+    sync(jobVue[key] as T)
+
+    if (typeof jobVue.$watch !== 'function') {
+      throw new Error(`目标 Vue 实例不支持监听字段 ${key}`)
+    }
+    return jobVue.$watch(key, sync)
   }
 }
 

@@ -5,6 +5,7 @@ import Alert from '@/components/Alert.vue'
 import { useConf } from '@/composables/conf'
 import { useHelper } from '@/composables/useHelper'
 import { useStatistics } from '@/composables/useStatistics'
+import { calculatePercentage } from '@/domain/statistics'
 
 const ctx = useHelper()
 
@@ -79,11 +80,10 @@ onMounted(() => {
         <div class="text-sm text-gray-500">过滤比例：</div>
         <div class="text-2xl font-semibold">
           {{
-            (
-              ((statistics.todayData.total - statistics.todayData.success) /
-                statistics.todayData.total) *
-              deliveryLimit
-            ).toFixed(1)
+            calculatePercentage(
+              statistics.todayData.total - statistics.todayData.success,
+              statistics.todayData.total,
+            )
           }}
           <span class="text-sm text-gray-400">%</span>
         </div>
@@ -91,21 +91,14 @@ onMounted(() => {
       <div data-help="统计当天刷到了多少处理过的岗位,重复/总数">
         <div class="text-sm text-gray-500">重复比例：</div>
         <div class="text-2xl font-semibold">
-          {{
-            ((statistics.todayData.repeat / statistics.todayData.total) * deliveryLimit).toFixed(1)
-          }}
+          {{ calculatePercentage(statistics.todayData.repeat, statistics.todayData.total) }}
           <span class="text-sm text-gray-400">%</span>
         </div>
       </div>
       <div data-help="统计当天岗位中的活跃情况,不活跃/总数">
         <div class="text-sm text-gray-500">活跃比例：</div>
         <div class="text-2xl font-semibold">
-          {{
-            (
-              (statistics.todayData.activityFilter / statistics.todayData.total) *
-              deliveryLimit
-            ).toFixed(1)
-          }}
+          {{ calculatePercentage(statistics.todayData.activityFilter, statistics.todayData.total) }}
           <span class="text-sm text-gray-400">%</span>
         </div>
       </div>
@@ -138,6 +131,7 @@ onMounted(() => {
         <UButton
           color="primary"
           data-help="点击开始就会开始投递"
+          :disabled="conf.isLoading.value"
           :loading="ctx.workflow?.status.value === 'running'"
           @click="ctx.start()"
         >

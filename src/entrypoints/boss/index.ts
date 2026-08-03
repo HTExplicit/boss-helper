@@ -14,7 +14,8 @@ import { logger } from '@/utils/logger'
 
 import { GeekChatClientManager } from './chat'
 import { BoosJobData, bossWorkflow } from './delivery'
-import { uploadImage } from './requests'
+import { isBossJobRoute, MountCoordinator } from './mount'
+import { getJobDetail, uploadImage } from './requests'
 import { BossZpDetailData, BossZpJobItemData } from './types'
 
 function removeAd() {
@@ -122,10 +123,14 @@ function convertBossZpJobItemToJobData(item: BossZpJobItemData): JobData {
 
 export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}> {
   private static instance: HTMLElement | null = null
+  private readonly mountCoordinator = new MountCoordinator()
+  private vueHookCleanups: Array<() => void> = []
+  private stopAppearanceWatch: (() => void) | null = null
   label = 'Boss直聘'
   key = 'boss'
 
-  geek!: GeekChatClientManager
+  geek: GeekChatClientManager | null = null
+  private geekPromise: Promise<GeekChatClientManager> | null = null
 
   _page = ref({ page: 1, pageSize: 15 })
   _pageHasMore = ref(true)
@@ -182,6 +187,10 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
   }
 
   async loadMoreJob(delay: Promise<any>): Promise<boolean> {
+    if (!this._pageHasMore.value) {
+      logger.debug('翻页: 已到最后一页')
+      return false
+    }
     try {
       const oldLen = this._jobList.value.length
       const oldFirstJobId = this._jobList.value[0]?.encryptJobId ?? ''
@@ -214,6 +223,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
 
   async sendMessage(data: WorkflowData<BoosJobData, {}>, msgs: FormDataInput['value']) {
     logger.info('发送消息', { jobKey: data.jobData.key, msg: msgs })
+    const geek = await this.getGeekClient()
 
     const stanza = {
       uid: Number(data.rawData.boss.data.bossId),
@@ -238,20 +248,20 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
         const file = new File([u8Array.buffer], response.name, { type: response.type })
         const img = await uploadImage(data.rawData.boss.data.securityId, file)
 
-        m = this.geek.msgBuilder.createImageMessage(stanza, {
+        m = geek.msgBuilder.createImageMessage(stanza, {
           content: {
             iid: 0,
             ...img,
           },
         })
       } else if (msg.type === 'text') {
-        m = this.geek.msgBuilder.createTextMessage(stanza, {
+        m = geek.msgBuilder.createTextMessage(stanza, {
           text: msg.content,
         })
       } else {
         throw new Error('不支持的消息类型:' + msg['type'])
       }
-      this.geek.client.publish('chat', this.geek.msgBuilder.encode(m), {
+      geek.client.publish('chat', geek.msgBuilder.encode(m), {
         qos: 1,
         retain: true,
       })
@@ -259,16 +269,38 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     }
   }
 
-  async onMount(path?: string) {
-    if (!path) {
-      path = this.rootVue.$route.path
+  private async getGeekClient(): Promise<GeekChatClientManager> {
+    if (this.geek) return this.geek
+    if (!this.geekPromise) {
+      const geek = new GeekChatClientManager()
+      this.geekPromise = geek
+        .connect()
+        .then(() => {
+          this.geek = geek
+          return geek
+        })
+        .finally(() => {
+          this.geekPromise = null
+        })
+    }
+    return this.geekPromise
+  }
+
+  async onMount(path = this.rootVue.$route.path): Promise<void> {
+    if (!isBossJobRoute(path) || document.querySelector('boss-helper-job')) {
+      return
+    }
+    return this.mountCoordinator.run(() => this.mount())
+  }
+
+  private async mount(): Promise<void> {
+    if (document.querySelector('boss-helper-job')) {
+      return
     }
 
-    try {
-      if (await elmGetter.get('boss-helper-job', 3000)) {
-        return
-      }
-    } catch {}
+    this.vueHookCleanups.splice(0).forEach((cleanup) => cleanup())
+    this.stopAppearanceWatch?.()
+    this.stopAppearanceWatch = null
 
     if (BossHelperCtx.instance) {
       BossHelperCtx.instance.remove()
@@ -296,9 +328,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
 
     this.initNetConf()
     const contentElm = elm.querySelector<HTMLDivElement>('.recommend-result-inner')
-    this.geek = new GeekChatClientManager()
-    await this.geek.connect()
-    watch(
+    this.stopAppearanceWatch = watch(
       appearanceConf.value,
       (v) => {
         if (!contentElm) return
@@ -520,10 +550,6 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     })
   }
   async onJobCardClick(key: string) {
-    // const detail = await requestDetail({
-    //   securityId: job.rawData.jobitem.securityId,
-    //   lid: job.rawData.jobitem.encryptJobId,
-    // }).then((r) => r.zpData)
     const job = this.jobMaps.get(key)
     if (!job) {
       throw new Error('未找到job数据')
@@ -531,18 +557,14 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     if (isInitialized(job.rawData.detail)) {
       return
     }
-    this._clickJobCardAction(job.rawData.jobitem)
-    const detail = await new Promise<BossZpDetailData>((resolve, reject) => {
-      setTimeout(() => {
-        reject(new Error('bossZpDetailData获取超时'))
-      }, 1000 * 60)
-      const interval = setInterval(() => {
-        if (this._jobDetail.value && this._jobDetail.value.lid === job.rawData.jobitem.lid) {
-          resolve(this._jobDetail.value)
-          clearInterval(interval)
-        }
-      }, 100)
+    const response = await getJobDetail({
+      securityId: job.rawData.jobitem.securityId,
+      lid: job.rawData.jobitem.lid,
     })
+    if (response.code !== 0 || !response.zpData) {
+      throw new Error(response.message || '岗位详情获取失败')
+    }
+    const detail = response.zpData
 
     job.rawData.detail = detail
     const targetJob = job.jobData
@@ -568,71 +590,77 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     this.jobMaps.set(key, job)
   }
   async _initJobList() {
-    useHookVueData(
-      '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
-      'jobList',
-      this._jobList,
-      (v) => {
-        this.jobList.value = v.map((item) => {
-          // const jobData = convertBossZpJobItemToJobData(item)
-          // if (this.conf.formData.useCache.value) {
-          //   const cacheCheck = checkJobCache(jobData.key)
-          //   if (cacheCheck) {
-          //     jobData.status = {
-          //       status: cacheCheck.status,
-          //       msg: `${cacheCheck.message} (缓存)`,
-          //     }
-          //   }
-          // }
-          const job = convertBossZpJobItemToJobData(item)
+    this.vueHookCleanups.push(
+      await useHookVueData(
+        '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
+        'jobList',
+        this._jobList,
+        (v) => {
+          this.jobList.value = v.map((item) => {
+            // const jobData = convertBossZpJobItemToJobData(item)
+            // if (this.conf.formData.useCache.value) {
+            //   const cacheCheck = checkJobCache(jobData.key)
+            //   if (cacheCheck) {
+            //     jobData.status = {
+            //       status: cacheCheck.status,
+            //       msg: `${cacheCheck.message} (缓存)`,
+            //     }
+            //   }
+            // }
+            const job = convertBossZpJobItemToJobData(item)
 
-          let jobData = this._jobDataMap.get(job.key)
-          if (jobData) {
-            jobData = {
-              ...jobData,
-              jobitem: item,
+            let jobData = this._jobDataMap.get(job.key)
+            if (jobData) {
+              jobData = {
+                ...jobData,
+                jobitem: item,
+              }
+            } else {
+              jobData = {
+                jobitem: item,
+                detail: createLazyObject('岗位详情获取'),
+                boss: createLazyObject('Boss信息获取'),
+              }
             }
-          } else {
-            jobData = {
-              jobitem: item,
-              detail: createLazyObject('岗位详情获取'),
-              boss: createLazyObject('Boss信息获取'),
-            }
-          }
-          this._jobDataMap.set(job.key, jobData)
+            this._jobDataMap.set(job.key, jobData)
 
-          return job
-        })
-        this.jobList.value.forEach((job) => {
-          this.jobMaps.set(job.key, {
-            jobData: job,
-            rawData: this._jobDataMap.get(job.key)!,
-            state: {},
+            return job
           })
-        })
-      },
-    )()
+          this.jobList.value.forEach((job) => {
+            this.jobMaps.set(job.key, {
+              jobData: job,
+              rawData: this._jobDataMap.get(job.key)!,
+              state: {},
+            })
+          })
+        },
+      )(),
+    )
   }
 
   async _initPage() {
-    await useHookVueData(
-      '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
-      'pageVo',
-      this._page,
-    )()
-    await useHookVueData(
-      '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
-      'hasMore',
-      this._pageHasMore,
-    )()
+    this.vueHookCleanups.push(
+      await useHookVueData(
+        '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
+        'pageVo',
+        this._page,
+      )(),
+      await useHookVueData(
+        '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
+        'hasMore',
+        this._pageHasMore,
+      )(),
+    )
   }
 
   async _initJobDetail() {
-    await useHookVueData(
-      '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
-      'jobDetail',
-      this._jobDetail,
-    )()
+    this.vueHookCleanups.push(
+      await useHookVueData(
+        '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
+        'jobDetail',
+        this._jobDetail,
+      )(),
+    )
   }
 
   async _initPageChange() {
@@ -717,7 +745,9 @@ export default defineUnlistedScript(async () => {
       fullPath: string
     }) => {
       // hookChatSocket()
-      bossHelpCtx.onMount(to.path)
+      void bossHelpCtx.onMount(to.path).catch((error) => {
+        logger.error('路由切换后挂载 BossHelper 失败', error)
+      })
     },
   )
 

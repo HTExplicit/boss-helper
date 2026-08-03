@@ -9,6 +9,15 @@ import ConfigItem from './ConfigItem/ConfigItem.vue'
 const helper = useHelper()
 const conf = useConf()
 const configItems = helper.getConfigItems()
+
+async function saveConfig() {
+  await conf.confSaving()
+  helper.reset()
+}
+
+async function switchPreset(value: string | undefined) {
+  if (value) await conf.switchPreset(value)
+}
 </script>
 
 <template>
@@ -87,7 +96,7 @@ const configItems = helper.getConfigItems()
       </UForm>
       <div class="flex flex-row *:flex *:flex-row justify-between *:gap-3 mt-3">
         <div>
-          <UButton color="success" data-help="保存配置，会自动刷新页面。" @click="conf.confSaving">
+          <UButton color="success" data-help="保存配置，会自动刷新页面。" @click="saveConfig">
             保存配置
           </UButton>
           <UButton color="warning" data-help="重新加载本地配置" @click="conf.confReload">
@@ -111,6 +120,7 @@ const configItems = helper.getConfigItems()
               :items="conf.formDataPresets.value"
               value-key="value"
               create-item
+              @update:model-value="switchPreset"
               @create="conf.createPreset"
             />
           </UFormField>
