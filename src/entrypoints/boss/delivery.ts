@@ -1,8 +1,14 @@
-import { TaskRegistry, taskResult } from '@/composables/useApplying/handles'
+import {
+  getCompanyDedupeId,
+  getHrDedupeId,
+  rememberDedupeId,
+  TaskRegistry,
+  taskResult,
+} from '@/composables/useApplying/handles'
 import { defineTaskHandler, defineTaskWorkflow } from '@/composables/useApplying/type'
 
 import { BossHelperCtx } from '.'
-import { getBossData, sendPublishReq } from './requests'
+import { getBossData, sameCompanyKey, sameHrKey, sendPublishReq } from './requests'
 import { BossZpJobItemData, BossZpDetailData, BossZpBossData } from './types'
 
 export type BoosJobData = {
@@ -72,11 +78,21 @@ export const bossWorkflow = defineTaskWorkflow<BossHelperCtx, BoosJobData>(
   tasks.amap({ deps: ['岗位详情获取'] }), // 高德地图
   tasks.aiFiltering({ deps: ['岗位详情获取'] }), // AI过滤
 
-  defineTaskHandler('岗位投递', () => async (_, { rawData }) => {
+  defineTaskHandler('岗位投递', () => async (ctx, { jobData, rawData }) => {
     await sendPublishReq({
       securityId: rawData.jobitem.securityId,
       encryptJobId: rawData.jobitem.encryptJobId,
     })
+    try {
+      if (ctx.helper.conf.formData.sameCompanyFilter.value) {
+        await rememberDedupeId(sameCompanyKey, ctx.helper.uid, getCompanyDedupeId(jobData))
+      }
+      if (ctx.helper.conf.formData.sameHrFilter.value) {
+        await rememberDedupeId(sameHrKey, ctx.helper.uid, getHrDedupeId(jobData))
+      }
+    } catch (error) {
+      logger.error('投递成功，但去重记录保存失败', error)
+    }
     return {
       status: 'success',
       msg: '投递成功',

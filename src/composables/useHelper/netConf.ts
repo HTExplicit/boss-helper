@@ -32,6 +32,33 @@ export interface NotificationNotification {
 }
 const netNotificationMap = new Map<string, boolean>()
 
+type LegacyToastData = Omit<NotificationNotification['data'], 'type'> & {
+  message?: string
+  dangerouslyUseHTMLString?: boolean
+  type?: string
+}
+
+export function normalizeNotificationToast(data: LegacyToastData): Partial<Toast> {
+  const {
+    url: _url,
+    message,
+    dangerouslyUseHTMLString: _dangerouslyUseHTMLString,
+    type,
+    ...rest
+  } = data
+  const color: Toast['color'] =
+    type === 'success' || type === 'warning' || type === 'error' || type === 'info'
+      ? type
+      : undefined
+  const rootType = type === 'foreground' || type === 'background' ? type : undefined
+  return {
+    ...rest,
+    ...(rest.description === undefined && message !== undefined ? { description: message } : {}),
+    ...(rest.color === undefined && color ? { color } : {}),
+    ...(rootType ? { type: rootType } : {}),
+  } as Partial<Toast>
+}
+
 async function netNotification(
   item: NotificationAlert | NotificationNotification,
   now: number = 0,
@@ -46,7 +73,7 @@ async function netNotification(
   netNotificationMap.set(item.key, true)
   if (item.type === 'notification') {
     void toast.add({
-      ...item.data,
+      ...normalizeNotificationToast(item.data),
       duration: 0,
       'onUpdate:open': () => {
         void counter.storageSet(
@@ -55,7 +82,7 @@ async function netNotification(
         )
       },
       onClick() {
-        item.data.url ?? window.open(item.data.url)
+        if (item.data.url) window.open(item.data.url)
       },
     })
   }

@@ -138,6 +138,7 @@ onMounted(() => {
         <UButton
           color="primary"
           data-help="点击开始就会开始投递"
+          :disabled="conf.isLoading.value"
           :loading="ctx.workflow?.status.value === 'running'"
           @click="ctx.start()"
         >

@@ -14,7 +14,7 @@ import { logger } from '@/utils/logger'
 
 import { GeekChatClientManager } from './chat'
 import { BoosJobData, bossWorkflow } from './delivery'
-import { uploadImage } from './requests'
+import { getJobDetail, uploadImage } from './requests'
 import { BossZpDetailData, BossZpJobItemData } from './types'
 
 function removeAd() {
@@ -520,10 +520,6 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     })
   }
   async onJobCardClick(key: string) {
-    // const detail = await requestDetail({
-    //   securityId: job.rawData.jobitem.securityId,
-    //   lid: job.rawData.jobitem.encryptJobId,
-    // }).then((r) => r.zpData)
     const job = this.jobMaps.get(key)
     if (!job) {
       throw new Error('未找到job数据')
@@ -531,18 +527,14 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     if (isInitialized(job.rawData.detail)) {
       return
     }
-    this._clickJobCardAction(job.rawData.jobitem)
-    const detail = await new Promise<BossZpDetailData>((resolve, reject) => {
-      setTimeout(() => {
-        reject(new Error('bossZpDetailData获取超时'))
-      }, 1000 * 60)
-      const interval = setInterval(() => {
-        if (this._jobDetail.value && this._jobDetail.value.lid === job.rawData.jobitem.lid) {
-          resolve(this._jobDetail.value)
-          clearInterval(interval)
-        }
-      }, 100)
+    const response = await getJobDetail({
+      securityId: job.rawData.jobitem.securityId,
+      lid: job.rawData.jobitem.lid,
     })
+    if (response.code !== 0 || !response.zpData) {
+      throw new Error(response.message || '岗位详情获取失败')
+    }
+    const detail = response.zpData
 
     job.rawData.detail = detail
     const targetJob = job.jobData
