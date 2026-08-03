@@ -27,15 +27,19 @@ export const [, injectCounter] = defineProxy(() => ({}) as ContentCounter, {
 export const InjectAdapter = ProvideContentAdapter
 
 export const counter = injectCounter(new InjectAdapter())
+const isBuildSsr = import.meta.env.SSR
 
 export const ExtStorage: StorageLikeAsync = {
   async getItem(key) {
+    if (isBuildSsr) return null
     return counter.storageGet(key)
   },
   async setItem(key, value) {
+    if (isBuildSsr) return
     await counter.storageSet(key, value)
   },
   async removeItem(key) {
+    if (isBuildSsr) return
     await counter.storageRm(key)
   },
 }
