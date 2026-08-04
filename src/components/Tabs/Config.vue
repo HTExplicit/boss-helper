@@ -85,11 +85,11 @@ async function switchPreset(value: string | undefined) {
           <UFormField v-if="conf.configLevel.intermediate" label="投递数量">
             <UInputNumber
               label="投递数量"
-              data-help="达到上限后会自动暂停，默认100次, 当前boss上限为150"
+              data-help="达到上限后会自动暂停；可配置上限为官方每日上限150"
               v-model="conf.formData.deliveryLimit.value"
               :min="1"
-              :max="155"
-              :step="10"
+              :max="150"
+              :step="1"
             />
           </UFormField>
         </div>

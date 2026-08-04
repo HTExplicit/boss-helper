@@ -4,12 +4,10 @@ import { computed, onMounted, ref } from 'vue'
 import Alert from '@/components/Alert.vue'
 import { useConf } from '@/composables/conf'
 import { useHelper } from '@/composables/useHelper'
-import { useStatistics } from '@/composables/useStatistics'
 import { calculatePercentage } from '@/domain/statistics'
 
 const ctx = useHelper()
-
-const statistics = useStatistics()
+const statistics = ctx.statistics
 
 // const { next, page } = usePager()
 const conf = useConf()
@@ -57,7 +55,7 @@ const deliveryLimit = computed(() => {
 })
 
 onMounted(() => {
-  statistics.updateStatistics()
+  void statistics.updateStatistics()
 })
 </script>
 
@@ -69,14 +67,28 @@ onMounted(() => {
       color="warning"
       show-icon
     />
-    <div v-if="conf.configLevel.intermediate" class="grid grid-cols-5 gap-4">
-      <div data-help="统计当天脚本扫描过的所有岗位">
+    <Alert
+      v-if="ctx.workflow?.status.value === 'error' && ctx.workflow.errorMessage.value"
+      id="delivery-terminal-error"
+      title="投递已停止"
+      :description="ctx.workflow.errorMessage.value"
+      color="error"
+      show-icon
+    />
+    <div class="grid gap-4" :class="conf.configLevel.intermediate ? 'grid-cols-6' : 'grid-cols-1'">
+      <div data-help="平台确认投递成功后才会增加">
+        <div class="text-sm text-gray-500">投递成功：</div>
+        <div class="text-2xl font-semibold text-success">
+          {{ statistics.todayData.success }} <span class="text-sm text-gray-400">份</span>
+        </div>
+      </div>
+      <div v-if="conf.configLevel.intermediate" data-help="统计当天脚本扫描过的所有岗位">
         <div class="text-sm text-gray-500">岗位总数：</div>
         <div class="text-2xl font-semibold">
           {{ statistics.todayData.total }} <span class="text-sm text-gray-400">份</span>
         </div>
       </div>
-      <div data-help="统计当天岗位过滤的比例,被过滤/总数">
+      <div v-if="conf.configLevel.intermediate" data-help="统计当天岗位过滤的比例,被过滤/总数">
         <div class="text-sm text-gray-500">过滤比例：</div>
         <div class="text-2xl font-semibold">
           {{
@@ -88,21 +100,27 @@ onMounted(() => {
           <span class="text-sm text-gray-400">%</span>
         </div>
       </div>
-      <div data-help="统计当天刷到了多少处理过的岗位,重复/总数">
+      <div
+        v-if="conf.configLevel.intermediate"
+        data-help="统计当天刷到了多少处理过的岗位,重复/总数"
+      >
         <div class="text-sm text-gray-500">重复比例：</div>
         <div class="text-2xl font-semibold">
           {{ calculatePercentage(statistics.todayData.repeat, statistics.todayData.total) }}
           <span class="text-sm text-gray-400">%</span>
         </div>
       </div>
-      <div data-help="统计当天岗位中的活跃情况,不活跃/总数">
+      <div v-if="conf.configLevel.intermediate" data-help="统计当天岗位中的活跃情况,不活跃/总数">
         <div class="text-sm text-gray-500">活跃比例：</div>
         <div class="text-2xl font-semibold">
           {{ calculatePercentage(statistics.todayData.activityFilter, statistics.todayData.total) }}
           <span class="text-sm text-gray-400">%</span>
         </div>
       </div>
-      <div :data-help="statisticCycleData[statisticCycle].help">
+      <div
+        v-if="conf.configLevel.intermediate"
+        :data-help="statisticCycleData[statisticCycle].help"
+      >
         <UDropdownMenu
           :items="
             statisticCycleData.map((item, index) => ({
@@ -131,11 +149,17 @@ onMounted(() => {
         <UButton
           color="primary"
           data-help="点击开始就会开始投递"
-          :disabled="conf.isLoading.value"
+          :disabled="conf.isLoading.value || ctx.workflow?.status.value === 'error'"
           :loading="ctx.workflow?.status.value === 'running'"
           @click="ctx.start()"
         >
-          {{ ctx.workflow?.status.value === 'stop' ? '继续' : '开始' }}
+          {{
+            ctx.workflow?.status.value === 'stop'
+              ? '继续'
+              : ctx.workflow?.status.value === 'error'
+                ? '已停止'
+                : '开始'
+          }}
         </UButton>
         <UButton
           v-if="ctx.workflow?.status.value === 'stop'"

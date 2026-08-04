@@ -45,6 +45,13 @@ export class RateLimitError extends BossHelperError {
   }
 }
 
+export class RiskControlError extends BossHelperError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, 'danger', options)
+    this.name = '请求已熔断'
+  }
+}
+
 export class UnknownDeliveryResultError extends BossHelperError {
   constructor(message: string, options?: ErrorOptions) {
     super(message, 'danger', options)
@@ -56,6 +63,7 @@ export function isTerminalDeliveryError(error: unknown): boolean {
   return (
     error instanceof LimitError ||
     error instanceof RateLimitError ||
+    error instanceof RiskControlError ||
     error instanceof UnknownDeliveryResultError
   )
 }

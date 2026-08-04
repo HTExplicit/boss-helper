@@ -14,7 +14,8 @@ Object.assign(globalThis, {
 const { computed, ref } = await import('vue')
 Object.assign(globalThis, { computed })
 
-const { UnknownDeliveryResultError } = await import('../src/composables/useApplying/deliverError')
+const { RiskControlError, UnknownDeliveryResultError } =
+  await import('../src/composables/useApplying/deliverError')
 const { useDeliveryWorkflow } = await import('../src/composables/useApplying')
 
 describe('delivery terminal failures', () => {
@@ -64,7 +65,135 @@ describe('delivery terminal failures', () => {
     expect(attempts).toBe(1)
     expect(loadMoreCalls).toBe(0)
     expect(helper.jobResultMaps.get('job-1')?.status).toBe('error')
-    expect(helper.jobResultMaps.get('job-2')?.status).toBe('wait')
+    expect(helper.jobResultMaps.get('job-2')).toMatchObject({ status: 'warn', msg: '已停止' })
+  })
+
+  test('stops the batch immediately after an environment-abnormal response', async () => {
+    const jobs = [
+      { key: 'job-1', jobName: 'First', brand: { name: 'A' } },
+      { key: 'job-2', jobName: 'Second', brand: { name: 'B' } },
+    ]
+    let attempts = 0
+    let loadMoreCalls = 0
+    const helper = {
+      conf: {
+        formData: {
+          delayDeliveryStarts: 0,
+          delayDeliveryInterval: 0,
+          delayDeliveryPageNext: 0,
+        },
+      },
+      currentJob: ref(''),
+      jobList: ref(jobs),
+      jobMaps: new Map(),
+      jobResultMaps: new Map(),
+      notification: async () => undefined,
+      statistics: { todayData: { success: 0, total: 0, tasks: {} } },
+      loadMoreJob: async () => {
+        loadMoreCalls += 1
+        return false
+      },
+    }
+    const task = {
+      id: 'detail',
+      deps: [],
+      before: [],
+      after: [],
+      task: () => async () => {
+        attempts += 1
+        throw new RiskControlError('您的环境存在异常。')
+      },
+    }
+    const workflow = await useDeliveryWorkflow([task], helper)
+
+    await workflow.executeAll(new Map(jobs.map((job) => [job.key, {}])))
+
+    expect(workflow.status.value).toBe('error')
+    expect(workflow.errorMessage.value).toContain('环境存在异常')
+    expect(attempts).toBe(1)
+    expect(loadMoreCalls).toBe(0)
+    expect(helper.jobResultMaps.get('job-1')?.status).toBe('error')
+    expect(helper.jobResultMaps.get('job-2')).toMatchObject({ status: 'warn', msg: '已停止' })
+    expect(helper.statistics.todayData.success).toBe(0)
+  })
+
+  test('enforces the configured daily delivery limit before another job', async () => {
+    const jobs = [{ key: 'job-1', jobName: 'First', brand: { name: 'A' } }]
+    let attempts = 0
+    const helper = {
+      conf: {
+        formData: {
+          deliveryLimit: { value: 2 },
+          delayDeliveryStarts: 0,
+          delayDeliveryInterval: 0,
+          delayDeliveryPageNext: 0,
+        },
+      },
+      currentJob: ref(''),
+      jobList: ref(jobs),
+      jobMaps: new Map(),
+      jobResultMaps: new Map(),
+      notification: async () => undefined,
+      statistics: { todayData: { success: 2, total: 2, tasks: {} } },
+      loadMoreJob: async () => false,
+    }
+    const task = {
+      id: 'deliver',
+      deps: [],
+      before: [],
+      after: [],
+      task: () => async () => {
+        attempts += 1
+      },
+    }
+    const workflow = await useDeliveryWorkflow([task], helper)
+
+    await workflow.executeAll(new Map([['job-1', {}]]))
+
+    expect(workflow.status.value).toBe('error')
+    expect(workflow.errorMessage.value).toContain('每日投递上限')
+    expect(attempts).toBe(0)
+  })
+
+  test('continues after 120 deliveries when the configured limit is 150', async () => {
+    const jobs = [{ key: 'job-121', jobName: 'Next', brand: { name: 'A' } }]
+    let attempts = 0
+    const helper = {
+      conf: {
+        formData: {
+          deliveryLimit: { value: 150 },
+          delayDeliveryStarts: 0,
+          delayDeliveryInterval: 0,
+          delayDeliveryPageNext: 0,
+        },
+      },
+      currentJob: ref(''),
+      jobList: ref(jobs),
+      jobMaps: new Map(),
+      jobResultMaps: new Map(),
+      notification: async () => undefined,
+      statistics: { todayData: { success: 120, total: 120, tasks: {} } },
+      loadMoreJob: async () => false,
+    }
+    const task = {
+      id: 'deliver',
+      deps: [],
+      before: [],
+      after: [],
+      task: () => async () => {
+        attempts += 1
+      },
+    }
+    const workflow = await useDeliveryWorkflow([task], helper)
+
+    await workflow.executeAll(new Map([['job-121', {}]]))
+
+    expect(workflow.status.value).toBe('stop')
+    expect(attempts).toBe(1)
+    expect(helper.jobResultMaps.get('job-121')).toMatchObject({
+      status: 'success',
+      msg: '投递成功',
+    })
   })
 })
 

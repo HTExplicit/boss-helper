@@ -186,7 +186,7 @@ export const defaultFormData: FormData = {
     enable: false,
   },
   deliveryLimit: {
-    value: 120,
+    value: 100,
   },
   greetingVariable: {
     value: false,

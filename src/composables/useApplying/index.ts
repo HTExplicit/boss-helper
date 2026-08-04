@@ -4,8 +4,9 @@ import { PipelineCacheManager } from '@/composables/usePipelineCache'
 import type { PipelineCacheItem, ProcessorType } from '@/types/pipelineCache'
 
 import { HelperContext } from '../useHelper'
-import { isTerminalDeliveryError } from './deliverError'
+import { isTerminalDeliveryError, LimitError } from './deliverError'
 import { DependencyMissingError } from './handles'
+import { getEffectiveDeliveryLimit } from './safety'
 import {
   Handler,
   JobStatus,
@@ -238,6 +239,8 @@ export async function useDeliveryWorkflow<C extends HelperContext<C, T, S>, T, S
 
   const execute = async (data: WorkflowData<T, S>) => {
     const isStop = () => status.value === 'stop'
+    const previousStatus = helper.jobResultMaps.get(data.jobData.key)?.status
+    const shouldCountAttempt = previousStatus !== 'success' && previousStatus !== 'warn'
     try {
       let skipPipeline = false
       for (const t of pipeline.value) {
@@ -292,6 +295,10 @@ export async function useDeliveryWorkflow<C extends HelperContext<C, T, S>, T, S
     } catch (e) {
       status.value = 'error'
       throw e
+    } finally {
+      if (shouldCountAttempt) {
+        helper.statistics.todayData.total = Number(helper.statistics.todayData.total || 0) + 1
+      }
     }
   }
 
@@ -327,6 +334,14 @@ export async function useDeliveryWorkflow<C extends HelperContext<C, T, S>, T, S
         for (const [index, jobData] of helper.jobList.value.entries()) {
           current.value = index + 1
           if (isStop()) break
+          const configuredLimit = helper.conf.formData.deliveryLimit?.value
+          if (configuredLimit != null) {
+            const limit = getEffectiveDeliveryLimit(configuredLimit)
+            const delivered = Number(helper.statistics.todayData.success || 0)
+            if (delivered >= limit) {
+              throw new LimitError(`已达到每日投递上限 ${delivered}/${limit}`)
+            }
+          }
           const status = helper.jobResultMaps.get(jobData.key)?.status
           if (status === 'success' || status === 'warn') {
             continue
@@ -354,6 +369,18 @@ export async function useDeliveryWorkflow<C extends HelperContext<C, T, S>, T, S
     } catch (e) {
       logger.error(e)
       stepMsg = e instanceof Error ? e.message : `未知错误: ${String(e)}`
+      if (isTerminalDeliveryError(e)) {
+        helper.jobList.value.forEach((job) => {
+          const result = helper.jobResultMaps.get(job.key)
+          if (!result || result.status === 'wait') {
+            helper.jobResultMaps.set(job.key, {
+              status: 'warn',
+              msg: '已停止',
+              reason: `批次已停止：${stepMsg}`,
+            })
+          }
+        })
+      }
     } finally {
       if (!stepMsg) {
         stepMsg = '投递结束'

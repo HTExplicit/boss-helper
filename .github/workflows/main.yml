@@ -20,16 +20,50 @@ jobs:
           bun-version: latest
 
       - name: Install dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
+
+      - name: Verify release version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          VERSION=$(bun -e "console.log(require('./package.json').version)")
+          test "$GITHUB_REF_NAME" = "$VERSION" || {
+            echo "Tag $GITHUB_REF_NAME does not match package version $VERSION" >&2
+            exit 1
+          }
 
       - name: Build Extensions
         run: bun run zip
 
       - name: Prepare release
         run: |
-          mkdir release
-          cp .output/*.zip release/
-          rm -f release/*sources.zip
+          VERSION=$(bun -e "console.log(require('./package.json').version)")
+          mkdir -p release
+          python - "$VERSION" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          version = sys.argv[1]
+          for browser in ('chrome', 'edge', 'firefox'):
+              asset = Path('.output') / f'boss-helper-{version}-{browser}.zip'
+              if not asset.is_file():
+                  raise SystemExit(f'Missing release asset: {asset}')
+              with ZipFile(asset) as archive:
+                  manifest = json.loads(archive.read('manifest.json'))
+                  bundle = archive.read('boss.js')
+              if manifest.get('version') != version:
+                  raise SystemExit(f'{asset}: manifest version does not match {version}')
+              if bundle.count(b'addf-limit-popup-c') < 2:
+                  raise SystemExit(f'{asset}: display checkpoint action is missing')
+              if b'addf-limit-popup-connect' not in bundle:
+                  raise SystemExit(f'{asset}: confirm checkpoint action is missing')
+          PY
+          for BROWSER in chrome edge firefox; do
+            ASSET=".output/boss-helper-${VERSION}-${BROWSER}.zip"
+            cp "$ASSET" release/
+          done
+          (cd release && sha256sum *.zip > SHA256SUMS.txt)
           ls -lah release
 
       - name: Upload Artifacts
@@ -57,7 +91,9 @@ jobs:
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: Latest Build
-          prerelease: true
+          tag_name: ${{ github.ref_name }}
+          name: BossHelper ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: false
+          fail_on_unmatched_files: true
           files: dist/*

@@ -5,7 +5,7 @@ import { appearanceConf, useConf } from '@/composables/conf'
 import { createLazyObject, isInitialized, WorkflowData } from '@/composables/useApplying/type'
 import { HelperContext, JobData } from '@/composables/useHelper'
 import { AlertItem, ConfigAccordionItem } from '@/composables/useHelper/type'
-import { getRootVue, useHookVueData, useHookVueFn } from '@/composables/useVue'
+import { getRootVue, getVueBySelector, useHookVueData, useHookVueFn } from '@/composables/useVue'
 import { run } from '@/index'
 import { counter } from '@/message'
 import { FormDataInput } from '@/types/formData'
@@ -15,8 +15,10 @@ import { logger } from '@/utils/logger'
 import { GeekChatClientManager } from './chat'
 import { BoosJobData, bossWorkflow } from './delivery'
 import { isBossJobRoute, MountCoordinator } from './mount'
-import { getJobDetail, uploadImage } from './requests'
-import { BossZpDetailData, BossZpJobItemData } from './types'
+import { loadBossJobDetailThroughNativeView, NativeBossJobView } from './nativeDetail'
+import { uploadImage } from './requests'
+import { bossRequestGate } from './riskControl'
+import { BossZpJobItemData } from './types'
 
 function removeAd() {
   // 新职位发布时通知我
@@ -131,14 +133,14 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
 
   geek: GeekChatClientManager | null = null
   private geekPromise: Promise<GeekChatClientManager> | null = null
+  private startPromise: Promise<void> | null = null
 
   _page = ref({ page: 1, pageSize: 15 })
   _pageHasMore = ref(true)
-  _jobDetail = ref<BossZpDetailData>()
+  private _jobVue: NativeBossJobView | null = null
   _pageChange = (_v: number) => {
     throw new Error('pageChange is undefined')
   }
-  _clickJobCardAction = (_: BossZpJobItemData) => {}
   _jobList: Ref<BossZpJobItemData[]>
   _jobDataMap: Map<string, BoosJobData>
 
@@ -215,10 +217,21 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
   }
 
   async start() {
-    if (!this.workflow) {
-      this.workflow = await bossWorkflow(this)
+    if (this.startPromise) return this.startPromise
+
+    const pending = (async () => {
+      await this.statistics.updateStatistics()
+      if (!this.workflow) {
+        this.workflow = await bossWorkflow(this)
+      }
+      await this.workflow.executeAll(this._jobDataMap)
+    })()
+    this.startPromise = pending
+    try {
+      await pending
+    } finally {
+      if (this.startPromise === pending) this.startPromise = null
     }
-    await this.workflow.executeAll(this._jobDataMap)
   }
 
   async sendMessage(data: WorkflowData<BoosJobData, {}>, msgs: FormDataInput['value']) {
@@ -236,7 +249,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
       msgs = [{ type: 'text', content: msgs }]
     }
     for (const msg of msgs) {
-      var m
+      let m: any
       // Each chat message needs its own client id; reusing one makes later messages look duplicated.
       stanza.clientMid = Date.now()
       if (msg.type === 'image') {
@@ -261,9 +274,11 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
       } else {
         throw new Error('不支持的消息类型:' + msg['type'])
       }
-      geek.client.publish('chat', geek.msgBuilder.encode(m), {
-        qos: 1,
-        retain: true,
+      await bossRequestGate.run(async () => {
+        geek.client.publish('chat', geek.msgBuilder.encode(m), {
+          qos: 1,
+          retain: true,
+        })
       })
       await new Promise((resolve) => setTimeout(resolve, 1500))
     }
@@ -322,8 +337,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
 
     await this._initPage()
     await this._initPageChange()
-    await this._initJobDetail()
-    await this._initClickJobCardAction()
+    await this._initJobView()
     await this._initJobList()
 
     this.initNetConf()
@@ -557,14 +571,8 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     if (isInitialized(job.rawData.detail)) {
       return
     }
-    const response = await getJobDetail({
-      securityId: job.rawData.jobitem.securityId,
-      lid: job.rawData.jobitem.lid,
-    })
-    if (response.code !== 0 || !response.zpData) {
-      throw new Error(response.message || '岗位详情获取失败')
-    }
-    const detail = response.zpData
+    if (!this._jobVue) throw new Error('BOSS 原生岗位组件未初始化')
+    const detail = await loadBossJobDetailThroughNativeView(this._jobVue, job.rawData.jobitem)
 
     job.rawData.detail = detail
     const targetJob = job.jobData
@@ -653,14 +661,14 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     )
   }
 
-  async _initJobDetail() {
-    this.vueHookCleanups.push(
-      await useHookVueData(
-        '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
-        'jobDetail',
-        this._jobDetail,
-      )(),
+  async _initJobView() {
+    const jobVue = await getVueBySelector(
+      '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
     )
+    if (typeof jobVue?.loadJobDetail !== 'function') {
+      throw new Error('BOSS 原生岗位详情方法未找到')
+    }
+    this._jobVue = jobVue as NativeBossJobView
   }
 
   async _initPageChange() {
@@ -672,13 +680,6 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
       throw new Error('pageChange is undefined')
     }
     this._pageChange = pc
-  }
-
-  async _initClickJobCardAction() {
-    this._clickJobCardAction = await useHookVueFn(
-      '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main',
-      'clickJobCardAction',
-    )()
   }
 }
 

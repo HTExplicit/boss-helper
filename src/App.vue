@@ -14,12 +14,10 @@ import Logs from '@/components/Tabs/Logs.vue'
 import Statistics from '@/components/Tabs/Statistics.vue'
 import { useConf, appearanceConf } from '@/composables/conf'
 import { useModel } from '@/composables/useModel'
-import { useStatistics } from '@/composables/useStatistics'
 
 import { useHelper, VITE_VERSION } from './composables/useHelper'
 
 const model = useModel()
-const { todayData } = useStatistics()
 const conf = useConf()
 const helper = useHelper()
 
@@ -190,8 +188,10 @@ function onPointerMove(ev: PointerEvent) {
                 v{{ VITE_VERSION }} {{ isDot ? ' 有更新' : '' }}
               </UButton>
             </UChip>
-            <span v-if="todayData.total > 0" style="margin-right: 15px">
-              今日投递: {{ todayData.success }}/{{ conf.formData.deliveryLimit.value }}
+            <span style="margin-right: 15px">
+              投递成功: {{ helper.statistics.todayData.success }}/{{
+                conf.formData.deliveryLimit.value
+              }}
             </span>
             <span v-if="helper.workflow && helper.workflow.total.value > 0">
               当前页面处理: {{ helper.workflow.current.value + 1 }}/{{

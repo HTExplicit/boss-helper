@@ -3,6 +3,23 @@ import { ref, toValue } from 'vue'
 
 const rootVue = ref()
 
+export async function getVueBySelector(selectors: string): Promise<any> {
+  return new Promise<any>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      reject(new Error('未找到对应元素'))
+      clearInterval(interval)
+    }, 20000)
+    const interval = setInterval(() => {
+      const jobVue = document.querySelector<any>(selectors)?.__vue__
+      if (jobVue) {
+        resolve(jobVue)
+        clearInterval(interval)
+        clearTimeout(timeout)
+      }
+    }, 100)
+  })
+}
+
 export async function getRootVue(): Promise<any> {
   if (rootVue.value !== undefined) {
     return rootVue.value
@@ -39,19 +56,7 @@ export function useHookVueData<T = any>(
   update?: (val: T) => void,
 ) {
   return async () => {
-    const jobVue = await new Promise<any>((resolve, reject) => {
-      const interval = setInterval(() => {
-        const jobVue = document.querySelector<any>(selectors)?.__vue__
-        if (jobVue) {
-          resolve(jobVue)
-          clearInterval(interval)
-        }
-      }, 100)
-      setTimeout(() => {
-        reject(new Error('未找到对应元素'))
-        clearInterval(interval)
-      }, 20000)
-    })
+    const jobVue = await getVueBySelector(selectors)
 
     const sync = (val: T) => {
       data.value = val
@@ -68,19 +73,7 @@ export function useHookVueData<T = any>(
 
 export function useHookVueFn(selectors: string, key: string | string[]) {
   return async () => {
-    const jobVue = await new Promise<any>((resolve, reject) => {
-      const interval = setInterval(() => {
-        const jobVue = document.querySelector<any>(selectors)?.__vue__
-        if (jobVue) {
-          resolve(jobVue)
-          clearInterval(interval)
-        }
-      }, 100)
-      setTimeout(() => {
-        reject(new Error('未找到对应元素'))
-        clearInterval(interval)
-      }, 20000)
-    })
+    const jobVue = await getVueBySelector(selectors)
     if (Array.isArray(key)) {
       for (const k of key) {
         if (jobVue[k]) {
