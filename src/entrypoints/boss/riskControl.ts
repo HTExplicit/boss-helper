@@ -1,4 +1,7 @@
 import { RiskControlError } from '@/composables/useApplying/deliverError'
+
+import { refreshBossGatewayToken, shouldRefreshBossGatewayToken } from './gatewayToken'
+import { getLatestBossJobDetailCompletionAt, waitForBossRequestBootstrap } from './requestContext'
 export {
   getEffectiveDeliveryLimit,
   MAX_SAFE_DAILY_DELIVERIES,
@@ -14,6 +17,7 @@ const RISK_CONTROL_TEXT = [
   '访问异常',
   '操作异常',
   '环境异常',
+  '环境存在异常',
   '网络环境存在风险',
   '安全验证',
   '请完成验证',
@@ -27,36 +31,58 @@ const RISK_CONTROL_URL = ['captcha', 'verify', 'security-check', 'safe-check', '
 type GateDependencies = {
   now: () => number
   sleep: (milliseconds: number) => Promise<void>
+  bootstrap?: () => Promise<unknown>
+  lastExternalActivityAt?: () => number | null
+}
+
+const defaultGateDependencies: GateDependencies = {
+  now: Date.now,
+  sleep: (milliseconds) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, milliseconds)
+    }),
+  bootstrap: waitForBossRequestBootstrap,
+  lastExternalActivityAt: getLatestBossJobDetailCompletionAt,
 }
 
 export class BossRequestGate {
   private queue: Promise<void> = Promise.resolve()
-  private lastStartedAt: number | null = null
+  private bootstrapPromise: Promise<void> | null = null
+  private lastSettledAt: number | null = null
   private blocked: RiskControlError | null = null
 
   constructor(
     private minimumIntervalMs = MINIMUM_BOSS_REQUEST_INTERVAL_MS,
-    private readonly dependencies: GateDependencies = {
-      now: Date.now,
-      sleep: (milliseconds) =>
-        new Promise((resolve) => {
-          setTimeout(resolve, milliseconds)
-        }),
-    },
+    private readonly dependencies: GateDependencies = defaultGateDependencies,
   ) {}
+
+  private async ensureBootstrap(): Promise<void> {
+    if (!this.dependencies.bootstrap) return
+    this.bootstrapPromise ??= Promise.resolve(this.dependencies.bootstrap()).then(() => undefined)
+    await this.bootstrapPromise
+  }
 
   async run<T>(request: () => Promise<T>): Promise<T> {
     const execute = async () => {
       if (this.blocked) throw this.blocked
+      await this.ensureBootstrap()
+      if (this.blocked) throw this.blocked
 
-      if (this.lastStartedAt != null) {
-        const remaining = this.lastStartedAt + this.minimumIntervalMs - this.dependencies.now()
+      const lastActivityAt = Math.max(
+        this.lastSettledAt ?? 0,
+        this.dependencies.lastExternalActivityAt?.() ?? 0,
+      )
+      if (lastActivityAt > 0) {
+        const remaining = lastActivityAt + this.minimumIntervalMs - this.dependencies.now()
         if (remaining > 0) await this.dependencies.sleep(remaining)
       }
 
       if (this.blocked) throw this.blocked
-      this.lastStartedAt = this.dependencies.now()
-      return request()
+      try {
+        return await request()
+      } finally {
+        this.lastSettledAt = this.dependencies.now()
+      }
     }
 
     const result = this.queue.then(execute, execute)
@@ -73,7 +99,8 @@ export class BossRequestGate {
 
   reset(minimumIntervalMs = MINIMUM_BOSS_REQUEST_INTERVAL_MS): void {
     this.minimumIntervalMs = Math.max(0, minimumIntervalMs)
-    this.lastStartedAt = null
+    this.bootstrapPromise = null
+    this.lastSettledAt = null
     this.blocked = null
     this.queue = Promise.resolve()
   }
@@ -107,6 +134,7 @@ async function parseResponseBody(response: Response): Promise<unknown> {
 export async function requestBossJson<T>(request: () => Promise<Response>): Promise<T> {
   return bossRequestGate.run(async () => {
     try {
+      await refreshBossGatewayToken()
       const response = await request()
       const status = Number(response.status ?? 200)
       const responseUrl = String(response.url ?? '').toLowerCase()
@@ -124,6 +152,10 @@ export async function requestBossJson<T>(request: () => Promise<Response>): Prom
       const message = (data as { message?: unknown } | null)?.message
       if (containsRiskControlSignal(message)) {
         throw riskControlError(`BOSS 接口提示：${String(message)}`)
+      }
+      const code = (data as { code?: unknown } | null)?.code
+      if (shouldRefreshBossGatewayToken(code)) {
+        await refreshBossGatewayToken()
       }
       return data as T
     } catch (error) {

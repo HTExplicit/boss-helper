@@ -21,7 +21,86 @@ const toast = useToast()
 export const sameCompanyKey = 'local:sameCompany'
 export const sameHrKey = 'local:sameHr'
 
-export async function getJobDetail(params: { securityId: string; lid: string }): Promise<{
+type ChatReminderButton = {
+  actionType?: number | string
+}
+
+type ChatReminderDialog = {
+  ba?: string
+  buttonList?: ChatReminderButton[]
+  content?: string
+}
+
+export type PublishRequestResult = {
+  deliveryConfirmed: boolean
+  reminderAcknowledged: boolean
+  message?: string
+}
+
+function getRemainingChatOpportunities(content: string): number | null {
+  const match = content.match(/(?:还剩|剩余)\s*(\d+)\s*次沟通机会/)
+  if (!match) return null
+  const remaining = Number.parseInt(match[1], 10)
+  return Number.isFinite(remaining) ? remaining : null
+}
+
+function createReminderConfirmAction(dialog: ChatReminderDialog): Record<string, string> {
+  let action: Record<string, string> = {}
+  if (dialog.ba) {
+    try {
+      const decoded = JSON.parse(decodeURIComponent(dialog.ba))
+      if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) {
+        action = Object.fromEntries(
+          Object.entries(decoded).map(([key, value]) => [key, String(value)]),
+        )
+      }
+    } catch (error) {
+      logger.warn('BOSS 沟通提醒埋点参数无法解析，使用基础确认参数', error)
+    }
+  }
+
+  const buttons = dialog.buttonList ?? []
+  const confirmButton = buttons.length === 2 ? buttons[1] : buttons[0]
+  if (confirmButton?.actionType != null) {
+    action.p8 = String(confirmButton.actionType)
+  }
+  action.action = 'addf-limit-popup-connect'
+  return action
+}
+
+async function postChatReminderAction(action: Record<string, string>): Promise<void> {
+  const headers = createBossRequestHeaders()
+  const response = await requestBossJson<{ code?: number; message?: string }>(() =>
+    fetch('https://www.zhipin.com/wapi/zpCommon/actionLog/geek/chatremind.json', {
+      body: new URLSearchParams(action),
+      credentials: 'same-origin',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      method: 'POST',
+    }),
+  )
+  if (Number(response?.code ?? 0) !== 0) {
+    throw new UnknownDeliveryResultError(
+      `BOSS 120 次沟通提醒确认失败：${response?.message || '未知错误'}`,
+    )
+  }
+}
+
+export async function acknowledgeChatReminder(dialog: ChatReminderDialog): Promise<void> {
+  await postChatReminderAction({
+    ...(dialog.ba ? { ba: dialog.ba } : {}),
+    action: 'addf-limit-popup-c',
+  })
+  await postChatReminderAction(createReminderConfirmAction(dialog))
+}
+
+export async function getJobDetail(params: {
+  securityId: string
+  encryptJobId: string
+  lid: string
+}): Promise<{
   code: number
   message: string
   zpData: BossZpDetailData
@@ -40,13 +119,28 @@ export async function getJobDetail(params: { securityId: string; lid: string }):
   url.searchParams.set('_', String(Date.now()))
 
   try {
-    return await requestBossJson(() =>
+    const response = await requestBossJson<{
+      code: number
+      message: string
+      zpData: BossZpDetailData
+    }>(() =>
       fetch(url.toString(), {
         credentials: 'same-origin',
         headers,
         signal: AbortSignal.timeout(5000),
       }),
     )
+    if (
+      response.code === 0 &&
+      response.zpData &&
+      (response.zpData.jobInfo.encryptId !== params.encryptJobId ||
+        response.zpData.lid !== params.lid)
+    ) {
+      const blocked = new RiskControlError('岗位详情响应与请求岗位不匹配，已停止本页后续自动请求')
+      bossRequestGate.trip(blocked)
+      throw blocked
+    }
+    return response
   } catch (error) {
     if (error instanceof BossHelperError) throw error
     const blocked = new RiskControlError(
@@ -61,7 +155,7 @@ export async function getJobDetail(params: { securityId: string; lid: string }):
 export async function sendPublishReq(
   data: { securityId: string; encryptJobId: string; lid: string },
   _params = {},
-) {
+): Promise<PublishRequestResult> {
   const url = new URL('https://www.zhipin.com/wapi/zpgeek/friend/add.json')
   Object.entries({
     securityId: data.securityId,
@@ -90,23 +184,37 @@ export async function sendPublishReq(
       }),
     )
 
-    res.code !== 0 && logger.error(`投递失败`, res)
-
     if (res.code === 1) {
-      const content = String(
-        res?.zpData?.bizData?.chatRemindDialog?.content || res.message || '未知错误',
-      )
+      const dialog = (res?.zpData?.bizData?.chatRemindDialog ?? {}) as ChatReminderDialog
+      const content = String(dialog.content || res.message || '未知错误')
       if (/您今天已与\d+位BOSS沟通/.test(content)) {
+        const remaining = getRemainingChatOpportunities(content)
+        if (remaining != null && remaining > 0) {
+          logger.warn('收到平台沟通提醒', { content, remaining })
+          await acknowledgeChatReminder(dialog)
+          return {
+            deliveryConfirmed: false,
+            reminderAcknowledged: true,
+            message: `已确认平台沟通提醒（剩余 ${remaining} 次），继续下一岗位`,
+          }
+        }
+        logger.error('投递已到平台上限', res)
         throw new LimitError(content)
       } else if (content.includes('操作过于频繁')) {
+        logger.error('投递过于频繁', res)
         throw new RateLimitError(content)
       }
 
+      logger.error('投递失败', res)
       throw new PublishError(content)
     } else if (res.code !== 0) {
+      logger.error('投递失败', res)
       throw new PublishError(`未知错误状态:${res.message}`)
     }
-    return res
+    return {
+      deliveryConfirmed: true,
+      reminderAcknowledged: false,
+    }
   } catch (e: any) {
     if (e instanceof BossHelperError) {
       throw e

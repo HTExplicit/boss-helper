@@ -35,7 +35,9 @@ interface Window {
     uid: number
   }
   Cookie: {
-    get: (key: string) => string
+    get: (key: string) => string | undefined
+    set: (key: string, value: string, expires: number, domain: string, path: string) => void
+    clearcookie: (key: string, path: string, domain: string) => void
   }
   [key: string]: any
 }

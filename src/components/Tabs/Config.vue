@@ -89,7 +89,7 @@ async function switchPreset(value: string | undefined) {
               v-model="conf.formData.deliveryLimit.value"
               :min="1"
               :max="150"
-              :step="10"
+              :step="1"
             />
           </UFormField>
         </div>

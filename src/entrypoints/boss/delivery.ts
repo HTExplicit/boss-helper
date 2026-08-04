@@ -80,11 +80,14 @@ export const bossWorkflow = defineTaskWorkflow<BossHelperCtx, BoosJobData>(
   tasks.aiFiltering({ deps: ['岗位详情获取'] }), // AI过滤
 
   defineTaskHandler('岗位投递', () => async (ctx, { jobData, rawData }) => {
-    await sendPublishReq({
+    const publishResult = await sendPublishReq({
       securityId: rawData.jobitem.securityId,
       encryptJobId: rawData.jobitem.encryptJobId,
       lid: rawData.jobitem.lid,
     })
+    if (!publishResult.deliveryConfirmed) {
+      return taskResult.skip(publishResult.message || '平台沟通提醒已确认，继续下一岗位')
+    }
     recordConfirmedDelivery(ctx.helper.statistics.todayData)
     try {
       if (ctx.helper.conf.formData.sameCompanyFilter.value) {

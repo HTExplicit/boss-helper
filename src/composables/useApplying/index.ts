@@ -369,6 +369,18 @@ export async function useDeliveryWorkflow<C extends HelperContext<C, T, S>, T, S
     } catch (e) {
       logger.error(e)
       stepMsg = e instanceof Error ? e.message : `未知错误: ${String(e)}`
+      if (isTerminalDeliveryError(e)) {
+        helper.jobList.value.forEach((job) => {
+          const result = helper.jobResultMaps.get(job.key)
+          if (!result || result.status === 'wait') {
+            helper.jobResultMaps.set(job.key, {
+              status: 'warn',
+              msg: '已停止',
+              reason: `批次已停止：${stepMsg}`,
+            })
+          }
+        })
+      }
     } finally {
       if (!stepMsg) {
         stepMsg = '投递结束'
