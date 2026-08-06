@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import { TabsItem } from '@nuxt/ui'
 import { useRafFn } from '@vueuse/core'
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 
 import ChatBox from '@/components/ChatBox.vue'
 import JobCards from '@/components/JobCards.vue'
@@ -16,10 +16,15 @@ import { useConf, appearanceConf } from '@/composables/conf'
 import { useModel } from '@/composables/useModel'
 
 import { useHelper, VITE_VERSION } from './composables/useHelper'
+import {
+  installContactLimitShortcut,
+  type ContactLimitHookResult,
+} from './entrypoints/boss/contactLimitDialog'
 
 const model = useModel()
 const conf = useConf()
 const helper = useHelper()
+const toast = useToast()
 
 const items = computed<TabsItem[]>(() => {
   const configs = [
@@ -108,12 +113,44 @@ const updateOverlay = () => {
 const { pause, resume } = useRafFn(updateOverlay, { immediate: false })
 
 const chatOpen = ref(appearanceConf.value.defaultShowChatBox)
+let stopContactLimitShortcut: (() => void) | null = null
+
+function handleContactLimitDialogResult(result: ContactLimitHookResult) {
+  if (result === 'enabled') {
+    toast.add({
+      title: '沟通上限预览已开启，点击立即沟通触发',
+      color: 'info',
+    })
+    return
+  }
+  if (result === 'disabled') {
+    toast.add({
+      title: '沟通上限预览已关闭',
+      color: 'neutral',
+    })
+    return
+  }
+  if (result === 'unavailable' || result === 'failed') {
+    toast.add({
+      title: 'BOSS 原生沟通 Hook 尚未就绪，请稍后重试',
+      color: 'warning',
+    })
+  }
+}
 
 onMounted(() => {
   root = (container.value?.getRootNode() as ShadowRoot) ?? document
   void conf.confInit()
   void model.initModel()
   chatOpen.value = appearanceConf.value.defaultShowChatBox
+  stopContactLimitShortcut = installContactLimitShortcut({
+    onResult: handleContactLimitDialogResult,
+  })
+})
+
+onUnmounted(() => {
+  stopContactLimitShortcut?.()
+  stopContactLimitShortcut = null
 })
 
 function tagOpen(url: string) {

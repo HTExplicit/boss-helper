@@ -332,7 +332,8 @@ export async function useDeliveryWorkflow<C extends HelperContext<C, T, S>, T, S
         await delay(helper.conf.formData.delayDeliveryStarts, isStop)
 
         for (const [index, jobData] of helper.jobList.value.entries()) {
-          current.value = index + 1
+          // `current` is zero-based; the UI adds one for a human-readable count.
+          current.value = index
           if (isStop()) break
           const configuredLimit = helper.conf.formData.deliveryLimit?.value
           if (configuredLimit != null) {

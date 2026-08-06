@@ -11,7 +11,7 @@ Object.assign(globalThis, {
 })
 
 const { isBossJobRoute, MountCoordinator } = await import('../src/entrypoints/boss/mount')
-const { useHookVueData } = await import('../src/composables/useVue')
+const { useHookVueData, useHookVueFn } = await import('../src/composables/useVue')
 
 describe('BossHelper mount lifecycle', () => {
   test('only mounts supported job routes', () => {
@@ -69,5 +69,22 @@ describe('BossHelper mount lifecycle', () => {
     expect(data.value).toEqual(['second'])
     cleanup()
     expect(watchers.has('jobList')).toBeFalse()
+  })
+
+  test('keeps the Vue instance context when returning a method hook', async () => {
+    const calls = []
+    const vue = {
+      pageChangeAction(page) {
+        calls.push({ context: this, page })
+        return this.page
+      },
+      page: 7,
+    }
+    document.querySelector = () => ({ __vue__: vue })
+
+    const pageChange = await useHookVueFn('#jobs', 'pageChangeAction')()
+
+    expect(pageChange(2)).toBe(7)
+    expect(calls).toEqual([{ context: vue, page: 2 }])
   })
 })

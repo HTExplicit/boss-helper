@@ -74,14 +74,18 @@ export function useHookVueData<T = any>(
 export function useHookVueFn(selectors: string, key: string | string[]) {
   return async () => {
     const jobVue = await getVueBySelector(selectors)
+    const getBoundFunction = (value: unknown) =>
+      typeof value === 'function' ? value.bind(jobVue) : undefined
+
     if (Array.isArray(key)) {
       for (const k of key) {
-        if (jobVue[k]) {
-          return jobVue[k]
+        const fn = getBoundFunction(jobVue[k])
+        if (fn) {
+          return fn
         }
       }
     } else {
-      return jobVue[key]
+      return getBoundFunction(jobVue[key])
     }
   }
 }

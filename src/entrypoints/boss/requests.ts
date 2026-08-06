@@ -37,6 +37,8 @@ export type PublishRequestResult = {
   message?: string
 }
 
+type PublishRequestParams = Record<string, string>
+
 function getRemainingChatOpportunities(content: string): number | null {
   const match = content.match(/(?:还剩|剩余)\s*(\d+)\s*次沟通机会/)
   if (!match) return null
@@ -152,9 +154,10 @@ export async function getJobDetail(params: {
   }
 }
 
-export async function sendPublishReq(
+async function sendPublishRequest(
   data: { securityId: string; encryptJobId: string; lid: string },
-  _params = {},
+  params: PublishRequestParams,
+  reminderRetry: boolean,
 ): Promise<PublishRequestResult> {
   const url = new URL('https://www.zhipin.com/wapi/zpgeek/friend/add.json')
   Object.entries({
@@ -174,7 +177,7 @@ export async function sendPublishReq(
   try {
     const res: any = await requestBossJson(() =>
       fetch(url, {
-        body: new URLSearchParams(_params),
+        body: new URLSearchParams(params),
         credentials: 'same-origin',
         headers: {
           ...headers,
@@ -191,11 +194,21 @@ export async function sendPublishReq(
         const remaining = getRemainingChatOpportunities(content)
         if (remaining != null && remaining > 0) {
           logger.warn('收到平台沟通提醒', { content, remaining })
+          if (reminderRetry) {
+            throw new UnknownDeliveryResultError(
+              `已确认平台沟通提醒，但当前岗位二次投递仍未确认（剩余 ${remaining} 次）`,
+            )
+          }
           await acknowledgeChatReminder(dialog)
+          // The first response only opens the 120-contact checkpoint. The
+          // native page retries the original delivery with cid=1 after the
+          // confirmation; without this request the current job is never
+          // delivered and every following job can hit the same checkpoint.
+          const retryResult = await sendPublishRequest(data, { ...params, cid: '1' }, true)
           return {
-            deliveryConfirmed: false,
+            ...retryResult,
             reminderAcknowledged: true,
-            message: `已确认平台沟通提醒（剩余 ${remaining} 次），继续下一岗位`,
+            message: `已确认平台沟通提醒（剩余 ${remaining} 次），当前岗位已重新投递`,
           }
         }
         logger.error('投递已到平台上限', res)
@@ -224,6 +237,13 @@ export async function sendPublishReq(
       { cause: e },
     )
   }
+}
+
+export async function sendPublishReq(
+  data: { securityId: string; encryptJobId: string; lid: string },
+  params: PublishRequestParams = {},
+): Promise<PublishRequestResult> {
+  return sendPublishRequest(data, params, false)
 }
 
 export async function getBossData(job: {

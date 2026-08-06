@@ -177,13 +177,19 @@ describe('BOSS native request context', () => {
     expect(requests).toBe(1)
   })
 
-  test('acknowledges the 120-contact checkpoint and continues below 150', async () => {
+  test('acknowledges the 120-contact checkpoint and retries the current job below 150', async () => {
     const requests = []
     const ba = encodeURIComponent(JSON.stringify({ checkpoint: '120' }))
     globalThis.fetch = async (url, options) => {
       const requestUrl = url instanceof URL ? url.href : typeof url === 'string' ? url : ''
       requests.push({ url: requestUrl, options })
       if (requestUrl.includes('/wapi/zpgeek/friend/add.json')) {
+        const requestBody = Object.fromEntries(new URLSearchParams(options.body))
+        if (requestBody.cid === '1') {
+          return {
+            json: async () => ({ code: 0, message: 'success' }),
+          }
+        }
         return {
           json: async () => ({
             code: 1,
@@ -212,18 +218,56 @@ describe('BOSS native request context', () => {
     })
 
     expect(result).toMatchObject({
-      deliveryConfirmed: false,
+      deliveryConfirmed: true,
       reminderAcknowledged: true,
-      message: expect.stringContaining('剩余 30 次'),
+      message: expect.stringContaining('当前岗位已重新投递'),
     })
-    expect(requests).toHaveLength(3)
+    expect(requests).toHaveLength(4)
     const reminderActions = requests
-      .slice(1)
+      .slice(1, 3)
       .map(({ options }) => Object.fromEntries(new URLSearchParams(options.body)))
     expect(reminderActions).toEqual([
       { ba, action: 'addf-limit-popup-c' },
       { checkpoint: '120', p8: '2', action: 'addf-limit-popup-connect' },
     ])
+    expect(Object.fromEntries(new URLSearchParams(requests[3].options.body))).toEqual({ cid: '1' })
+  })
+
+  test('stops after one checkpoint retry when the platform still does not confirm delivery', async () => {
+    const requests = []
+    const ba = encodeURIComponent(JSON.stringify({ checkpoint: '120' }))
+    globalThis.fetch = async (url, options) => {
+      const requestUrl = url instanceof URL ? url.href : typeof url === 'string' ? url : ''
+      requests.push({ url: requestUrl, options })
+      if (requestUrl.includes('/wapi/zpgeek/friend/add.json')) {
+        return {
+          json: async () => ({
+            code: 1,
+            message: 'limit',
+            zpData: {
+              bizData: {
+                chatRemindDialog: {
+                  ba,
+                  content: '您今天已与120位BOSS沟通，还剩30次沟通机会哦',
+                },
+              },
+            },
+          }),
+        }
+      }
+      return { json: async () => ({ code: 0, message: 'success' }) }
+    }
+
+    await expect(
+      sendPublishReq({ securityId: 'security-1', encryptJobId: 'job-1', lid: 'lid-1' }),
+    ).rejects.toMatchObject({
+      name: '投递结果未知',
+      message: expect.stringContaining('二次投递仍未确认'),
+    })
+    expect(requests.filter(({ url }) => url.includes('/wapi/zpgeek/friend/add.json'))).toHaveLength(
+      2,
+    )
+    expect(requests).toHaveLength(4)
   })
 
   test('keeps the actual 150-contact limit terminal', async () => {
@@ -237,7 +281,7 @@ describe('BOSS native request context', () => {
           zpData: {
             bizData: {
               chatRemindDialog: {
-                content: '您今天已与150位BOSS沟通，今日沟通机会已用完',
+                content: '您今天已与150位BOSS沟通，休息一下，明天再来吧~',
               },
             },
           },

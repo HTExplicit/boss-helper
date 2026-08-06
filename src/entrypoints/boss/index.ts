@@ -6,6 +6,7 @@ import { createLazyObject, isInitialized, WorkflowData } from '@/composables/use
 import { HelperContext, JobData } from '@/composables/useHelper'
 import { AlertItem, ConfigAccordionItem } from '@/composables/useHelper/type'
 import { getRootVue, getVueBySelector, useHookVueData, useHookVueFn } from '@/composables/useVue'
+import { scoreItOperationsJob } from '@/domain/job-relevance'
 import { run } from '@/index'
 import { counter } from '@/message'
 import { FormDataInput } from '@/types/formData'
@@ -14,6 +15,12 @@ import { logger } from '@/utils/logger'
 
 import { GeekChatClientManager } from './chat'
 import { BoosJobData, bossWorkflow } from './delivery'
+import {
+  applyBossOperationsSource,
+  BossExpectationInfo,
+  findBossNativeExpectation,
+  findBossNativeJobSearch,
+} from './jobSource'
 import { isBossJobRoute, MountCoordinator } from './mount'
 import { loadBossJobDetailThroughNativeView, NativeBossJobView } from './nativeDetail'
 import { uploadImage } from './requests'
@@ -47,6 +54,43 @@ const initSearch = useHookVueFn('#wrap .page-job-wrapper,.job-recommend-main,.pa
   'searchJobAction',
   'onSearch',
 ])
+
+const BOSS_JOB_VUE_SELECTORS = '#wrap .page-job-wrapper,.job-recommend-main,.page-jobs-main'
+
+function readBossExpectationInfo(rootVue: any, nativeExpectation: any): BossExpectationInfo {
+  const candidates = [
+    rootVue?.$store?.state?.jobRecommend?.expectInfo,
+    rootVue?.$store?.state?.jobRecommend?.expectationInfo,
+    rootVue?.expectInfo,
+    nativeExpectation?.expectInfo,
+    nativeExpectation,
+  ]
+
+  let fallback: BossExpectationInfo | null = null
+  for (const candidate of candidates) {
+    if (!Array.isArray(candidate?.expectList)) continue
+    const info = {
+      mixExpect: candidate.mixExpect ?? null,
+      expectList: candidate.expectList,
+    }
+    if (!fallback) fallback = info
+    if (
+      candidate.expectList.some(
+        (item: any) => typeof item?.encryptId === 'string' && item.encryptId,
+      )
+    ) {
+      return info
+    }
+  }
+
+  return fallback ?? { mixExpect: null, expectList: [] }
+}
+
+function readBossCurrentCity(rootVue: any): string | number {
+  const query = rootVue?.$route?.query ?? {}
+  const page = (globalThis as any)._PAGE ?? {}
+  return query.cityName ?? query.city ?? page.cityName ?? page.city ?? ''
+}
 
 function formatActiveTime(timestamp: number): string {
   const now = Date.now()
@@ -128,6 +172,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
   private readonly mountCoordinator = new MountCoordinator()
   private vueHookCleanups: Array<() => void> = []
   private stopAppearanceWatch: (() => void) | null = null
+  private operationsSourceAttempted = false
   label = 'Boss直聘'
   key = 'boss'
 
@@ -316,6 +361,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     this.vueHookCleanups.splice(0).forEach((cleanup) => cleanup())
     this.stopAppearanceWatch?.()
     this.stopAppearanceWatch = null
+    this.operationsSourceAttempted = false
 
     if (BossHelperCtx.instance) {
       BossHelperCtx.instance.remove()
@@ -339,6 +385,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     await this._initPageChange()
     await this._initJobView()
     await this._initJobList()
+    this._initItOperationsSource()
 
     this.initNetConf()
     const contentElm = elm.querySelector<HTMLDivElement>('.recommend-result-inner')
@@ -366,7 +413,7 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
             title: '进行配置前都请先阅读完整的帮助文档，再进行配置，如有bug请反馈',
             color: 'success',
             description:
-              '滚动到底部，差不多150个岗位左右，也会自动停止, 刷新或者变更期望重新获取新的岗位即可。',
+              '滚动到底部，差不多150个岗位左右，也会自动停止, 刷新或者变更期望重新获取新的岗位即可。启用 IT 运维相关性后，会优先尝试使用当前城市的原生运维求职期望和关键词；页面没有对应组件时只做本地过滤。',
           },
           {
             type: 'alert',
@@ -457,6 +504,10 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
                   conf.configLevel.intermediate && {
                     type: 'checkbox',
                     key: 'activityFilter',
+                  },
+                  {
+                    type: 'checkbox',
+                    key: 'itOperationsFilter',
                   },
                   {
                     type: 'checkbox',
@@ -597,6 +648,42 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
     }
     this.jobMaps.set(key, job)
   }
+
+  private _initItOperationsSource() {
+    if (!this.conf.formData.itOperationsFilter.value || this.operationsSourceAttempted) return
+    this.operationsSourceAttempted = true
+
+    try {
+      const pageVue = this._jobVue as any
+      const roots = [pageVue, this.rootVue]
+      for (const element of document.querySelectorAll<any>(BOSS_JOB_VUE_SELECTORS)) {
+        if (element.__vue__) roots.push(element.__vue__)
+      }
+      const nativeExpectation = findBossNativeExpectation(roots)
+      const nativeJobs = findBossNativeJobSearch(roots)
+      const expectationInfo = readBossExpectationInfo(this.rootVue, nativeExpectation)
+      const result = applyBossOperationsSource(
+        expectationInfo,
+        readBossCurrentCity(this.rootVue),
+        nativeExpectation ?? undefined,
+        nativeJobs ?? undefined,
+      )
+
+      if (result.selected || result.searched) {
+        logger.info('IT运维岗位源已应用', {
+          selected: result.selected,
+          searched: result.searched,
+          expectation: result.expectation?.positionName,
+          city: result.expectation?.locationName,
+        })
+      } else {
+        logger.debug('未找到可用的原生运维岗位源，将仅使用本地相关性过滤')
+      }
+    } catch (error) {
+      logger.warn('原生运维岗位源初始化失败，将仅使用本地相关性过滤', error)
+    }
+  }
+
   async _initJobList() {
     this.vueHookCleanups.push(
       await useHookVueData(
@@ -604,7 +691,17 @@ export class BossHelperCtx extends HelperContext<BossHelperCtx, BoosJobData, {}>
         'jobList',
         this._jobList,
         (v) => {
-          this.jobList.value = v.map((item) => {
+          const visibleItems = this.conf.formData.itOperationsFilter.value
+            ? v.filter(
+                (item) =>
+                  scoreItOperationsJob({
+                    jobName: item.jobName,
+                    skills: item.skills,
+                    industry: item.brandIndustry,
+                  }).relevant,
+              )
+            : v
+          this.jobList.value = visibleItems.map((item) => {
             // const jobData = convertBossZpJobItemToJobData(item)
             // if (this.conf.formData.useCache.value) {
             //   const cacheCheck = checkJobCache(jobData.key)

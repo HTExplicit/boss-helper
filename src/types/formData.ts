@@ -15,6 +15,7 @@ export interface FormData {
   configLevel: ConfigLevel
   company: FormDataSelect
   jobTitle: FormDataSelect
+  itOperationsFilter: FormDataCheckbox
   jobContent: FormDataSelect
   hrPosition: FormDataSelect
   jobAddress: FormDataSelect

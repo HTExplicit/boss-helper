@@ -66,6 +66,7 @@ describe('delivery terminal failures', () => {
     expect(loadMoreCalls).toBe(0)
     expect(helper.jobResultMaps.get('job-1')?.status).toBe('error')
     expect(helper.jobResultMaps.get('job-2')).toMatchObject({ status: 'warn', msg: '已停止' })
+    expect(workflow.current.value).toBe(0)
   })
 
   test('stops the batch immediately after an environment-abnormal response', async () => {

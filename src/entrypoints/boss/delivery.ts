@@ -7,6 +7,7 @@ import {
 } from '@/composables/useApplying/handles'
 import { recordConfirmedDelivery } from '@/composables/useApplying/safety'
 import { defineTaskHandler, defineTaskWorkflow } from '@/composables/useApplying/type'
+import { scoreItOperationsJob } from '@/domain/job-relevance'
 
 import { BossHelperCtx } from '.'
 import { getBossData, sameCompanyKey, sameHrKey, sendPublishReq } from './requests'
@@ -36,6 +37,21 @@ export const bossWorkflow = defineTaskWorkflow<BossHelperCtx, BoosJobData>(
   ), // 已沟通过滤
   tasks.SameCompanyFilter(), // 相同公司过滤
   tasks.SameHrFilter(), // 相同hr过滤
+  defineTaskHandler('IT运维相关性', (ctx) => {
+    if (!ctx.helper.conf.formData.itOperationsFilter.value) return
+    return async (_, { jobData }) => {
+      const result = scoreItOperationsJob({
+        jobName: jobData.jobName,
+        skills: jobData.skills,
+        industry: jobData.brand.industry,
+      })
+      if (!result.relevant) {
+        return taskResult.skip(
+          `IT运维相关性不足 (${result.score})${result.negativeSignals.length ? `: ${result.negativeSignals.join('、')}` : ''}`,
+        )
+      }
+    }
+  }),
   tasks.jobTitle(), // 岗位名筛选
   tasks.company(), // 公司名筛选
   tasks.salaryRange(), // 薪资筛选

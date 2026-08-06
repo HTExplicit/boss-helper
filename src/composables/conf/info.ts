@@ -32,6 +32,11 @@ export const formInfoData: Record<string, any> = {
     label: '岗位名',
     'data-help': '岗位名排除或包含在集合中，模糊匹配，可用于只投或不投某个岗位名。',
   },
+  itOperationsFilter: {
+    label: 'IT运维相关性',
+    'data-help':
+      '仅适用于运维/运维开发岗位：优先尝试当前城市的原生运维求职期望和关键词，再按岗位名、技能和行业信号过滤风电、电气设备、短视频审核等明显无关岗位；原生组件不可用时仍会执行本地过滤。',
+  },
   jobContent: {
     label: '工作内容',
     'data-help':
@@ -148,6 +153,9 @@ export const defaultFormData: FormData = {
     value: [],
     options: [],
     enable: false,
+  },
+  itOperationsFilter: {
+    value: false,
   },
   jobContent: {
     include: false,

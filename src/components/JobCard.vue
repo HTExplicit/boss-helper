@@ -3,6 +3,7 @@ import { ref } from 'vue'
 
 import { JobStatus } from '@/composables/useApplying/type'
 import { JobData, useHelper } from '@/composables/useHelper'
+import { getJobResultDisplayMessage } from '@/domain/job-status'
 
 const helper = useHelper()
 
@@ -34,6 +35,10 @@ const jobStatus = computed(() => {
     color: data,
     show: jobResult.value?.status !== 'pending' ? 'flex' : 'none',
   }
+})
+
+const displayStatusMessage = computed(() => {
+  return getJobResultDisplayMessage(jobResult.value)
 })
 
 const showDescription = ref(false)
@@ -151,7 +156,7 @@ function getActiveTimeType(job: JobData): 'success' | 'warning' | 'error' {
       <UIcon v-if="jobStatus.status === 'running'" name="i-line-md-loading-twotone-loop" />
       <UIcon v-else-if="jobStatus.status === 'request'" name="i-svg-spinners-wifi-fade" />
       <UIcon v-else-if="jobStatus.status === 'ai'" name="i-line-md-hazard-lights-loop" />
-      {{ jobResult?.msg || jobResult?.reason || '无内容' }}
+      {{ displayStatusMessage }}
     </div>
   </div>
 </template>
